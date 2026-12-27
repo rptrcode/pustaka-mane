@@ -53,10 +53,12 @@ def test_health_and_settings(tmp_path: Path) -> None:
         assert settings_res.status_code == 200
         assert settings_res.json()["ui_language"] == "kn"
         assert settings_res.json()["theme"] == "sepia"
+        assert settings_res.json()["theme_style"] == "aurora"
 
         updated = {
             "ui_language": "en",
             "theme": "oled",
+            "theme_style": "midnight",
             "font_family": "sans",
             "font_size_px": 20,
             "line_height": 1.8,

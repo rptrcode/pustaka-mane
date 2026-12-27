@@ -9,6 +9,7 @@ import type {
   LibraryViewMode,
   ReaderTheme,
   ReadingMode,
+  ThemeStyle,
   UiLanguage,
 } from "../types";
 
@@ -32,6 +33,15 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
     { value: "sepia", label: t(lang, "themeSepia") },
     { value: "dark", label: t(lang, "themeDark") },
     { value: "oled", label: t(lang, "themeOled") },
+  ];
+
+  const themeStyles: { value: ThemeStyle; label: string; swatch: string }[] = [
+    { value: "aurora", label: t(lang, "styleAurora"), swatch: "linear-gradient(135deg, #061318 45%, #14b8a6 55%)" },
+    { value: "vivid", label: t(lang, "styleVivid"), swatch: "linear-gradient(135deg, #0f766e 45%, #db2777 55%)" },
+    { value: "editorial", label: t(lang, "styleEditorial"), swatch: "linear-gradient(135deg, #f8f3ea 45%, #ea580c 55%)" },
+    { value: "retro", label: t(lang, "styleRetro"), swatch: "linear-gradient(135deg, #281912 45%, #f59e0b 55%)" },
+    { value: "midnight", label: t(lang, "styleMidnight"), swatch: "linear-gradient(135deg, #070614 45%, #8b5cf6 55%)" },
+    { value: "minimal", label: t(lang, "styleMinimal"), swatch: "linear-gradient(135deg, #0c0c0e 45%, #fafafa 55%)" },
   ];
 
   const fonts: { value: FontFamily; label: string }[] = [
@@ -111,6 +121,23 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
                 onClick={() => onChange({ ...settings, theme: item.value })}
               >
                 {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="control-group">
+          <label>{t(lang, "themeStyleLabel")}</label>
+          <div className="theme-style-grid">
+            {themeStyles.map((st) => (
+              <button
+                key={st.value}
+                type="button"
+                className={`btn theme-style-btn ${(settings.theme_style ?? "aurora") === st.value ? "btn-active" : ""}`}
+                onClick={() => onChange({ ...settings, theme_style: st.value })}
+              >
+                <span className="theme-swatch" style={{ background: st.swatch }} aria-hidden="true" />
+                <span>{st.label}</span>
               </button>
             ))}
           </div>

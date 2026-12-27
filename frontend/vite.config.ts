@@ -12,8 +12,8 @@ export default defineConfig({
         name: "ಪುಸ್ತಕ ಮನೆ",
         short_name: "ಪುಸ್ತಕ ಮನೆ",
         description: "Self-hosted multi-format book, markdown, PDF, and comic reader",
-        theme_color: "#2c5282",
-        background_color: "#f8f3e8",
+        theme_color: "#0f3d3e",
+        background_color: "#061318",
         display: "standalone",
         start_url: "/",
         icons: [

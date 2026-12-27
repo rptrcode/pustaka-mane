@@ -29,6 +29,7 @@ const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
 const DEFAULT_SETTINGS: AppSettings = {
   ui_language: "kn",
   theme: "sepia",
+  theme_style: "aurora",
   font_family: "serif",
   font_size_px: 18,
   line_height: 1.7,
@@ -87,8 +88,15 @@ export function App() {
   const lang = settings.ui_language ?? "kn";
 
   useEffect(() => {
+    const style = settings.theme_style ?? "aurora";
     document.documentElement.setAttribute("data-theme", settings.theme);
-  }, [settings.theme]);
+    document.documentElement.setAttribute("data-theme-style", style);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+      if (bg) metaTheme.setAttribute("content", bg);
+    }
+  }, [settings.theme, settings.theme_style]);
 
   useEffect(() => {
     document.documentElement.lang = lang;

@@ -1,6 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="28" fill="#1d4ed8"/>
-  <path d="M24 56L64 24L104 56V100C104 103.3 101.3 106 98 106H30C26.7 106 24 103.3 24 100V56Z" fill="#f8f3e8"/>
-  <path d="M36 62C46 58 55 58 64 64C73 58 82 58 92 62V94C82 90 73 90 64 96C55 90 46 90 36 94V62Z" fill="#2c5282"/>
-  <line x1="64" y1="64" x2="64" y2="96" stroke="#f8f3e8" stroke-width="3"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="ಪುಸ್ತಕ ಮನೆ — Pustaka Mane">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#134e4a"/>
+      <stop offset="60%" stop-color="#0f3d3e"/>
+      <stop offset="100%" stop-color="#082428"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="40%" r="48%">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#082428" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="goldAccent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="50%" stop-color="#fde68a"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="112" fill="url(#glow)"/>
+  <!-- Subtle teal house roof shadow behind book -->
+  <path d="M112 184 L256 78 L400 184" fill="none" stroke="#2dd4bf" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+  <!-- Golden open book emblem -->
+  <path d="M132 188 C178 172, 220 176, 256 202 C292 176, 334 172, 380 188 L380 286 C334 270, 292 274, 256 298 C220 274, 178 270, 132 286 Z" fill="none" stroke="url(#goldAccent)" stroke-width="16" stroke-linejoin="round"/>
+  <line x1="256" y1="202" x2="256" y2="296" stroke="url(#goldAccent)" stroke-width="12" stroke-linecap="round"/>
+  <!-- Subtle page lines -->
+  <path d="M162 218 C188 212, 212 214, 232 224" fill="none" stroke="#2dd4bf" stroke-width="7" stroke-linecap="round" opacity="0.7"/>
+  <path d="M162 246 C188 240, 212 242, 232 252" fill="none" stroke="#2dd4bf" stroke-width="7" stroke-linecap="round" opacity="0.5"/>
+  <path d="M350 218 C324 212, 300 214, 280 224" fill="none" stroke="#2dd4bf" stroke-width="7" stroke-linecap="round" opacity="0.7"/>
+  <path d="M350 246 C324 240, 300 242, 280 252" fill="none" stroke="#2dd4bf" stroke-width="7" stroke-linecap="round" opacity="0.5"/>
+  <!-- Kannada wordmark -->
+  <text x="256" y="408" text-anchor="middle" font-family="Noto Serif Kannada, Noto Sans Kannada, serif" font-weight="700" font-size="96" fill="#fef9c3">ಪುಸ್ತಕ</text>
 </svg>

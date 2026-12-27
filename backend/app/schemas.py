@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 ReaderTheme = Literal["light", "sepia", "dark", "oled"]
+ThemeStyle = Literal["aurora", "editorial", "retro", "midnight", "vivid", "minimal"]
 UiLanguage = Literal["kn", "en"]
 FontFamily = Literal["serif", "sans", "mono"]
 LibraryView = Literal["grid", "list"]
@@ -30,6 +31,7 @@ ColabJobStatus = Literal[
 class AppSettings(BaseModel):
     ui_language: UiLanguage = "kn"
     theme: ReaderTheme = "sepia"
+    theme_style: ThemeStyle = "aurora"
     font_family: FontFamily = "serif"
     font_size_px: int = Field(default=18, ge=12, le=32)
     line_height: float = Field(default=1.7, ge=1.2, le=2.4)
