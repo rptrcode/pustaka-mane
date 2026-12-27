@@ -13,7 +13,7 @@ from .colab_runner import ColabComicRunner
 from .config import REPO_ROOT, AppConfig, load_config
 from .db import Database
 from .job_manager import ColabJobManager
-from .routes import books, jobs, system
+from .routes import books, jobs, system, tracker
 from .scanner import scan_library
 
 
@@ -60,6 +60,7 @@ def create_app(
     app.include_router(system.router)
     app.include_router(books.router)
     app.include_router(jobs.router)
+    app.include_router(tracker.router)
 
     dist_dir = REPO_ROOT / "frontend" / "dist"
     if dist_dir.is_dir():

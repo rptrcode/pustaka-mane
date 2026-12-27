@@ -1,6 +1,8 @@
 import type {
   AppSettings,
   AuthStatusResponse,
+  BookNote,
+  BookNoteType,
   BookSummary,
   ColabJobSummary,
   ColabJobsListResponse,
@@ -9,6 +11,9 @@ import type {
   ReadingProgressResponse,
   ReadingProgressUpdate,
   ScanResult,
+  TrackedBook,
+  TrackedBookPayload,
+  TrackedBooksSummary,
 } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -161,5 +166,56 @@ export const api = {
   markJobsSeen: () =>
     request<{ marked_seen: number }>("/api/jobs/mark-seen", {
       method: "POST",
+    }),
+
+  getTrackerSummary: () => request<TrackedBooksSummary>("/api/tracker/books/summary"),
+
+  listTrackedBooks: (params?: {
+    status?: string;
+    format?: string;
+    q?: string;
+    lent_only?: boolean;
+  }) => {
+    const search = new URLSearchParams();
+    if (params?.status) search.set("status", params.status);
+    if (params?.format) search.set("format", params.format);
+    if (params?.q) search.set("q", params.q);
+    if (params?.lent_only) search.set("lent_only", "true");
+    const qs = search.toString();
+    return request<TrackedBook[]>(`/api/tracker/books${qs ? `?${qs}` : ""}`);
+  },
+
+  createTrackedBook: (payload: TrackedBookPayload) =>
+    request<TrackedBook>("/api/tracker/books", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  updateTrackedBook: (bookId: string, payload: TrackedBookPayload) =>
+    request<TrackedBook>(`/api/tracker/books/${bookId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteTrackedBook: (bookId: string) =>
+    request<void>(`/api/tracker/books/${bookId}`, {
+      method: "DELETE",
+    }),
+
+  addBookNote: (
+    bookId: string,
+    payload: { note_type: BookNoteType; page_number?: number | null; chapter?: string; content: string },
+  ) =>
+    request<BookNote>(`/api/tracker/books/${bookId}/notes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteBookNote: (bookId: string, noteId: string) =>
+    request<void>(`/api/tracker/books/${bookId}/notes/${noteId}`, {
+      method: "DELETE",
     }),
 };

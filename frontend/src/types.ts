@@ -153,3 +153,75 @@ export interface ColabJobsListResponse {
   active_count: number;
   unread_count: number;
 }
+
+export type TrackedBookFormat = "physical" | "ebook" | "audiobook";
+export type TrackedBookStatus =
+  | "wishlist"
+  | "to_read"
+  | "reading"
+  | "finished"
+  | "paused"
+  | "dnf";
+export type BookNoteType = "quote" | "note" | "summary";
+
+export interface BookNote {
+  id: string;
+  book_id: string;
+  note_type: BookNoteType;
+  page_number: number | null;
+  chapter: string;
+  content: string;
+  created_at: string;
+}
+
+export interface TrackedBook {
+  id: string;
+  title: string;
+  author: string;
+  isbn: string;
+  format: TrackedBookFormat;
+  language: string;
+  status: TrackedBookStatus;
+  total_pages: number | null;
+  current_page: number;
+  progress_percent: number;
+  rating: number | null;
+  started_on: string | null;
+  finished_on: string | null;
+  lent_to: string;
+  lent_on: string | null;
+  shelf_location: string;
+  tags: string[];
+  review: string;
+  notes: BookNote[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TrackedBooksSummary {
+  total: number;
+  reading_now: number;
+  finished_this_year: number;
+  pages_read: number;
+  lent_out: number;
+  by_status: Record<string, number>;
+}
+
+export interface TrackedBookPayload {
+  title?: string;
+  author?: string;
+  isbn?: string;
+  format?: TrackedBookFormat;
+  language?: string;
+  status?: TrackedBookStatus;
+  total_pages?: number | null;
+  current_page?: number;
+  rating?: number | null;
+  started_on?: string | null;
+  finished_on?: string | null;
+  lent_to?: string;
+  lent_on?: string | null;
+  shelf_location?: string;
+  tags?: string[];
+  review?: string;
+}

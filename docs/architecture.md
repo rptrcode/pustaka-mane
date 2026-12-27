@@ -91,6 +91,7 @@ The FastAPI backend is organized into clean domain modules with explicit boundar
 | `extractors/` | Per-format metadata & cover extraction: EPUB (OPF/cover), MOBI/AZW3 (PalmDOC/EXTH header & cover), PDF (`PyMuPDF`), Markdown/TXT (frontmatter/H1 title), Comics (`ComicInfo.xml` + first page thumbnail) | `PyMuPDF`, `Pillow`, `zipfile`, `rarfile`, `py7zr` |
 | `comics/` | Archive page indexing (natural sort) and on-demand page streaming (`/api/books/{id}/pages/{n}`) with optional LRU disk thumbnail/page cache | `rarfile` (`unrar`/`bsdtar`), `zipfile`, `py7zr`, `Pillow` |
 | `colab_runner` & `job_manager` | Single-worker background queue invoking host `google-colab-cli` (reusing host keyring auth, L4 GPU default) with `colab/colorize_comic.py` to auto-detect B&W comic pages, colorize via MangaColorizationV2, preserve color pages untouched, and index `[Colorized].cbz` outputs | `google-colab-cli` (`colab`), `sqlite3` |
+| `tracker/` | Personal Book & Reading Tracker (`/api/tracker/books/*`) for physical, ebook, and audiobook shelves, page progress, ratings, lending tracker, quotes/notes (`book_notes`), and reading stats | `FastAPI`, `sqlite3` |
 | `library/` | CRUD for books, shelves/collections, tags, series grouping, reading status, and file upload handling | `FastAPI` |
 | `reading/` | Sync endpoints for reading progress (locator + percentage), bookmarks, highlights/notes, Markdown export, and reading session logs/stats | `FastAPI` |
 | `settings/` | Persisted UI app settings (`GET/PUT /api/settings`) backed by SQLite `app_settings` | `FastAPI` |
@@ -119,9 +120,13 @@ The FastAPI backend is organized into clean domain modules with explicit boundar
   - `GET /api/books/{id}/highlights/export.md` — download Markdown export of highlights & notes
   - `POST /api/stats/sessions`, `GET /api/stats/summary` — reading time, finished counts, streaks
 - **Colab GPU Processing & Notifications:**
-  - `POST /api/jobs/colab/upload` — upload comic archive (`.cbz`/`.cbr`/`.cb7`) and enqueue Colab L4 colorization
+  - `POST /api/jobs/colab/upload` — upload comic archive (`.cbz`/`.cbr`/`.cb7`) and enqueue Colab L4/T4 colorization
   - `POST /api/jobs/colab/books/{book_id}` — enqueue an existing library comic without re-uploading
-  - `GET /api/jobs`, `GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/cancel`, `POST /api/jobs/mark-seen`
+  - `GET /api/jobs`, `GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/retry`, `POST /api/jobs/{job_id}/cancel`, `POST /api/jobs/mark-seen`
+- **Personal Book Tracker (migrated from Smruthi):**
+  - `GET /api/tracker/books/summary` — total, reading now, finished this year, pages read, lent out
+  - `GET/POST /api/tracker/books`, `GET/PUT/DELETE /api/tracker/books/{id}` — physical/ebook/audiobook tracking, shelves, ratings, lending
+  - `POST /api/tracker/books/{id}/notes`, `DELETE /api/tracker/books/{id}/notes/{note_id}` — quotes, notes, and chapter summaries
 - **UI Settings:**
   - `GET/PUT /api/settings` — reader themes, typography, comic defaults, library view preferences
 

@@ -81,6 +81,44 @@ CREATE INDEX IF NOT EXISTS idx_books_status ON books(status);
 CREATE INDEX IF NOT EXISTS idx_books_last_opened ON books(last_opened_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON processing_jobs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON processing_jobs(status);
+
+CREATE TABLE IF NOT EXISTS tracked_books (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    isbn TEXT NOT NULL DEFAULT '',
+    format TEXT NOT NULL DEFAULT 'physical'
+        CHECK(format IN ('physical', 'ebook', 'audiobook')),
+    language TEXT NOT NULL DEFAULT 'English',
+    status TEXT NOT NULL DEFAULT 'to_read'
+        CHECK(status IN ('wishlist', 'to_read', 'reading', 'finished', 'paused', 'dnf')),
+    total_pages INTEGER CHECK(total_pages IS NULL OR total_pages >= 1),
+    current_page INTEGER NOT NULL DEFAULT 0 CHECK(current_page >= 0),
+    rating INTEGER CHECK(rating IS NULL OR (rating BETWEEN 1 AND 5)),
+    started_on TEXT,
+    finished_on TEXT,
+    lent_to TEXT NOT NULL DEFAULT '',
+    lent_on TEXT,
+    shelf_location TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    review TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS book_notes (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL REFERENCES tracked_books(id) ON DELETE CASCADE,
+    note_type TEXT NOT NULL DEFAULT 'quote'
+        CHECK(note_type IN ('quote', 'note', 'summary')),
+    page_number INTEGER CHECK(page_number IS NULL OR page_number >= 0),
+    chapter TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tracked_books_status ON tracked_books(status);
+CREATE INDEX IF NOT EXISTS idx_book_notes_book_id ON book_notes(book_id);
 """
 
 

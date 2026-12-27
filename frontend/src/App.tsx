@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { BookTrackerView } from "./components/BookTrackerView";
 import { ComicReader } from "./components/ComicReader";
 import { FoliateReader } from "./components/FoliateReader";
 import { JobsDrawer } from "./components/JobsDrawer";
@@ -18,7 +19,7 @@ import type {
   ReadingStatus,
 } from "./types";
 
-type ViewState = "library" | "reader" | "settings";
+type ViewState = "library" | "tracker" | "reader" | "settings";
 
 const FOLIATE_FORMATS = new Set(["epub", "mobi", "azw3", "fb2"]);
 const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
@@ -465,6 +466,13 @@ export function App() {
             </button>
             <button
               type="button"
+              className={`btn ${view === "tracker" ? "btn-active" : ""}`}
+              onClick={() => setView("tracker")}
+            >
+              Book Tracker
+            </button>
+            <button
+              type="button"
               className={`btn ${view === "settings" ? "btn-active" : ""}`}
               onClick={() => setView("settings")}
             >
@@ -566,6 +574,8 @@ export function App() {
             }}
           />
         )}
+
+      {view === "tracker" && <BookTrackerView />}
 
       {view === "settings" && (
         <SettingsView
