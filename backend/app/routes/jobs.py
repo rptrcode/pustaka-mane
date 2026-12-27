@@ -17,6 +17,7 @@ from ..schemas import (
     ColabJobsListResponse,
     ColabJobType,
     ColabRetryJobRequest,
+    ColabUsageResponse,
 )
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"], dependencies=[Depends(require_auth)])
@@ -53,6 +54,23 @@ def list_jobs(
         jobs=jobs,
         active_count=active_count,
         unread_count=unread_count,
+    )
+
+
+@router.get("/colab/usage", response_model=ColabUsageResponse)
+def get_colab_usage(
+    request: Request,
+    refresh: bool = Query(default=False),
+) -> ColabUsageResponse:
+    info = request.app.state.job_manager.get_usage(force_refresh=refresh)
+    return ColabUsageResponse(
+        available=info.available,
+        balance_cu=info.balance_cu,
+        usage_rate_per_hr=info.usage_rate_per_hr,
+        active_assignments=info.active_assignments,
+        raw_output=info.raw_output,
+        fetched_at=info.fetched_at,
+        error=info.error,
     )
 
 

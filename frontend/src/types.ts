@@ -154,6 +154,16 @@ export interface ColabJobsListResponse {
   unread_count: number;
 }
 
+export interface ColabUsageResponse {
+  available: boolean;
+  balance_cu: number | null;
+  usage_rate_per_hr: number | null;
+  active_assignments: number | null;
+  raw_output: string;
+  fetched_at: string;
+  error: string | null;
+}
+
 export type TrackedBookFormat = "physical" | "ebook" | "audiobook";
 export type TrackedBookStatus =
   | "wishlist"

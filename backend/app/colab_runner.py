@@ -18,8 +18,51 @@ _LOG = logging.getLogger(__name__)
 
 _STAGE_RE = re.compile(r"^PUSTAKA_STAGE\s+(.+)$")
 _PROGRESS_RE = re.compile(r"^PUSTAKA_PROGRESS\s+(\d+)\s+(\d+)\s+(\d+)$")
+_BALANCE_RE = re.compile(r"Current balance:\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
+_RATE_RE = re.compile(r"Usage rate:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*hr", re.IGNORECASE)
+_ACTIVE_RE = re.compile(r"Active assignments:\s*(\d+)", re.IGNORECASE)
 
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+@dataclass
+class ColabUsageInfo:
+    available: bool
+    balance_cu: float | None = None
+    usage_rate_per_hr: float | None = None
+    active_assignments: int | None = None
+    raw_output: str = ""
+    fetched_at: str = ""
+    error: str | None = None
+
+
+def parse_colab_usage(output: str, *, fetched_at: str = "") -> ColabUsageInfo:
+    bal_m = _BALANCE_RE.search(output)
+    rate_m = _RATE_RE.search(output)
+    act_m = _ACTIVE_RE.search(output)
+    return ColabUsageInfo(
+        available=bal_m is not None or rate_m is not None or act_m is not None,
+        balance_cu=float(bal_m.group(1)) if bal_m else None,
+        usage_rate_per_hr=float(rate_m.group(1)) if rate_m else None,
+        active_assignments=int(act_m.group(1)) if act_m else None,
+        raw_output=output.strip(),
+        fetched_at=fetched_at or datetime.now(timezone.utc).isoformat(),
+    )
+
+
+def format_usage_log_line(prefix: str, info: ColabUsageInfo, *, start_balance: float | None = None) -> str:
+    parts: list[str] = []
+    if info.balance_cu is not None:
+        delta = ""
+        if start_balance is not None:
+            used = max(0.0, start_balance - info.balance_cu)
+            delta = f" (-{used:.2f} CU used)"
+        parts.append(f"{info.balance_cu:.2f} CU{delta}")
+    if info.usage_rate_per_hr is not None:
+        parts.append(f"rate={info.usage_rate_per_hr:.2f}/hr")
+    if info.active_assignments is not None:
+        parts.append(f"active={info.active_assignments}")
+    return f"[quota] {prefix}: {' | '.join(parts)}" if parts else f"[quota] {prefix}: unavailable"
 
 
 class ColabCancelledError(RuntimeError):
@@ -71,6 +114,46 @@ class ColabComicRunner:
         self._config = config
         self._cmd_runner = cmd_runner
         self._sleep = sleep_fn
+        self._usage_lock = threading.Lock()
+        self._usage_cache: tuple[float, ColabUsageInfo] | None = None
+
+    def get_usage(self, *, force_refresh: bool = False, cache_ttl_sec: float = 15.0) -> ColabUsageInfo:
+        now_mono = time.monotonic()
+        with self._usage_lock:
+            if (
+                not force_refresh
+                and self._usage_cache is not None
+                and (now_mono - self._usage_cache[0]) < cache_ttl_sec
+            ):
+                return self._usage_cache[1]
+
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        cfg = self._config.colab
+        if not cfg.enabled:
+            return ColabUsageInfo(available=False, fetched_at=fetched_at, error="Colab disabled")
+
+        colab_exe = detect_colab_binary(cfg.cli_binary) if self._cmd_runner is None else cfg.cli_binary
+        if not colab_exe:
+            return ColabUsageInfo(available=False, fetched_at=fetched_at, error="Colab CLI not found")
+
+        try:
+            proc = self._invoke([colab_exe, "usage"], label="usage")
+            out = (proc.stdout or proc.stderr or "").strip()
+            if proc.returncode != 0:
+                info = ColabUsageInfo(
+                    available=False,
+                    raw_output=out,
+                    fetched_at=fetched_at,
+                    error=out[-250:] or f"colab usage exited with {proc.returncode}",
+                )
+            else:
+                info = parse_colab_usage(out, fetched_at=fetched_at)
+        except Exception as exc:
+            info = ColabUsageInfo(available=False, fetched_at=fetched_at, error=str(exc)[:250])
+
+        with self._usage_lock:
+            self._usage_cache = (time.monotonic(), info)
+        return info
 
     def _invoke(
         self,
@@ -278,6 +361,11 @@ class ColabComicRunner:
                 if on_progress:
                     on_progress(processed, total, skipped)
 
+        # 0. Log starting Colab quota
+        start_usage = self.get_usage(force_refresh=True)
+        if start_usage.available and on_log:
+            on_log(format_usage_log_line("Start", start_usage))
+
         # 1. Provision GPU runtime
         gpu_used: str | None = None
         last_err: Exception | None = None
@@ -303,6 +391,10 @@ class ColabComicRunner:
         if gpu_used is None:
             assert last_err is not None
             raise last_err
+
+        active_usage = self.get_usage(force_refresh=True)
+        if active_usage.available and on_log:
+            on_log(format_usage_log_line(f"Runtime active ({gpu_used})", active_usage))
 
         try:
             # 2. Upload worker script & comic archive
@@ -373,6 +465,15 @@ class ColabComicRunner:
                 self._invoke([colab_exe, "stop", "-s", session_name], label="stop runtime")
             except Exception as exc:  # pragma: no cover - defensive cleanup
                 _LOG.warning("Failed to stop Colab session %s: %s", session_name, exc)
+            end_usage = self.get_usage(force_refresh=True)
+            if end_usage.available and on_log:
+                on_log(
+                    format_usage_log_line(
+                        "End",
+                        end_usage,
+                        start_balance=start_usage.balance_cu if start_usage.available else None,
+                    )
+                )
 
         return ColabRunResult(
             gpu_used=gpu_used,

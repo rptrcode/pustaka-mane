@@ -262,3 +262,60 @@ def test_retry_failed_l4_job_on_t4_and_l4_to_t4_fallback(tmp_path: Path) -> None
         done2 = _wait_for_terminal_job(client, j2["id"])
         assert done2["status"] == "completed"
         assert done2["gpu_used"] == "T4"
+
+
+def test_colab_usage_endpoint_and_console_quota_logging(tmp_path: Path) -> None:
+    cbz_bytes = _make_sample_cbz_bytes()
+    usage_calls = {"count": 0}
+
+    def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        sub = cmd[1]
+        if sub == "usage":
+            usage_calls["count"] += 1
+            if usage_calls["count"] <= 2:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    "Current balance: 99.59 compute units\nUsage rate: 0.00/hr\nActive assignments: 0\n",
+                    "",
+                )
+            if usage_calls["count"] == 3:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    "Current balance: 99.59 compute units\nUsage rate: 4.82/hr\nActive assignments: 1\n",
+                    "",
+                )
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                "Current balance: 99.21 compute units\nUsage rate: 0.00/hr\nActive assignments: 0\n",
+                "",
+            )
+        if sub == "exec":
+            return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
+        if sub == "download":
+            Path(cmd[-1]).write_bytes(cbz_bytes)
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, _ = _make_colab_client(tmp_path, fake_cmd)
+    with client:
+        u = client.get("/api/jobs/colab/usage?refresh=true")
+        assert u.status_code == 200
+        body = u.json()
+        assert body["available"] is True
+        assert body["balance_cu"] == 99.59
+        assert body["usage_rate_per_hr"] == 0.0
+        assert body["active_assignments"] == 0
+
+        res = client.post(
+            "/api/jobs/colab/upload",
+            files={"file": ("quota_test.cbz", cbz_bytes, "application/vnd.comicbook+zip")},
+        )
+        assert res.status_code == 201
+        done = _wait_for_terminal_job(client, res.json()["id"])
+        assert done["status"] == "completed"
+        assert "[quota] Start: 99.59 CU" in done["log_tail"]
+        assert "[quota] Runtime active (L4): 99.59 CU | rate=4.82/hr | active=1" in done["log_tail"]
+        assert "[quota] End: 99.21 CU (-0.38 CU used)" in done["log_tail"]

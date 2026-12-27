@@ -177,6 +177,16 @@ class ColabJobsListResponse(BaseModel):
     unread_count: int
 
 
+class ColabUsageResponse(BaseModel):
+    available: bool = False
+    balance_cu: float | None = None
+    usage_rate_per_hr: float | None = None
+    active_assignments: int | None = None
+    raw_output: str = ""
+    fetched_at: str
+    error: str | None = None
+
+
 TrackedBookFormat = Literal["physical", "ebook", "audiobook"]
 TrackedBookStatus = Literal["wishlist", "to_read", "reading", "finished", "paused", "dnf"]
 BookNoteType = Literal["quote", "note", "summary"]

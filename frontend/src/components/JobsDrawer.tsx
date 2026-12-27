@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { ColabGpuMode, ColabJobSummary } from "../types";
+import type { ColabGpuMode, ColabJobSummary, ColabUsageResponse } from "../types";
 
 interface JobsDrawerProps {
   jobs: ColabJobSummary[];
   colabAvailable: boolean;
+  usage: ColabUsageResponse | null;
+  loadingUsage: boolean;
+  onRefreshUsage: () => Promise<void>;
   gpuMode: ColabGpuMode;
   onGpuModeChange: (mode: ColabGpuMode) => void;
   onClose: () => void;
@@ -53,6 +56,9 @@ function InPlaceConsole({ text }: { text: string }) {
 export function JobsDrawer({
   jobs,
   colabAvailable,
+  usage,
+  loadingUsage,
+  onRefreshUsage,
   gpuMode,
   onGpuModeChange,
   onClose,
@@ -109,6 +115,57 @@ export function JobsDrawer({
             ✕
           </button>
         </div>
+
+        {colabAvailable && (
+          <div className="colab-quota-bar">
+            <div className="colab-quota-metrics">
+              <div className="colab-quota-item">
+                <span className="colab-quota-label">Balance</span>
+                <span
+                  className={`colab-quota-value ${
+                    usage?.balance_cu !== null &&
+                    usage?.balance_cu !== undefined &&
+                    usage.balance_cu < 10
+                      ? "colab-quota-low"
+                      : ""
+                  }`}
+                >
+                  {usage?.available && usage.balance_cu !== null
+                    ? `${usage.balance_cu.toFixed(2)} CU`
+                    : loadingUsage
+                      ? "…"
+                      : "—"}
+                </span>
+              </div>
+              <div className="colab-quota-item">
+                <span className="colab-quota-label">Burn Rate</span>
+                <span className="colab-quota-value">
+                  {usage?.available && usage.usage_rate_per_hr !== null
+                    ? `${usage.usage_rate_per_hr.toFixed(2)}/hr`
+                    : "—"}
+                </span>
+              </div>
+              <div className="colab-quota-item">
+                <span className="colab-quota-label">Active VMs</span>
+                <span className="colab-quota-value">
+                  {usage?.available && usage.active_assignments !== null
+                    ? String(usage.active_assignments)
+                    : "—"}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: "0.22rem 0.55rem", fontSize: "0.76rem" }}
+              disabled={loadingUsage}
+              onClick={() => void onRefreshUsage()}
+              title="Refresh Colab compute-unit quota"
+            >
+              {loadingUsage ? "…" : "↻ Quota"}
+            </button>
+          </div>
+        )}
 
         <div className="jobs-drawer-actions">
           <div style={{ width: "100%" }}>

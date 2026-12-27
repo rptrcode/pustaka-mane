@@ -15,6 +15,7 @@ import type {
   BookSummary,
   ColabGpuMode,
   ColabJobSummary,
+  ColabUsageResponse,
   HealthResponse,
   ReadingStatus,
 } from "./types";
@@ -58,6 +59,8 @@ export function App() {
   const [unreadJobCount, setUnreadJobCount] = useState(0);
   const [showJobsDrawer, setShowJobsDrawer] = useState(false);
   const [colabGpuMode, setColabGpuMode] = useState<ColabGpuMode>("l4_only");
+  const [colabUsage, setColabUsage] = useState<ColabUsageResponse | null>(null);
+  const [loadingColabUsage, setLoadingColabUsage] = useState(false);
   const [toast, setToast] = useState<{
     message: string;
     kind: "info" | "success" | "error";
@@ -98,6 +101,18 @@ export function App() {
     },
     [],
   );
+
+  const loadColabUsage = useCallback(async (refresh = false) => {
+    setLoadingColabUsage(true);
+    try {
+      const info = await api.getColabUsage(refresh);
+      setColabUsage(info);
+    } catch {
+      // ignore transient quota fetch errors
+    } finally {
+      setLoadingColabUsage(false);
+    }
+  }, []);
 
   const loadJobs = useCallback(async () => {
     try {
@@ -146,11 +161,12 @@ export function App() {
 
       if (anyCompleted) {
         void loadLibrary(searchQuery, statusFilter, formatFilter);
+        void loadColabUsage(true);
       }
     } catch {
       // ignore transient polling errors
     }
-  }, [formatFilter, loadLibrary, searchQuery, showToast, statusFilter]);
+  }, [formatFilter, loadColabUsage, loadLibrary, searchQuery, showToast, statusFilter]);
 
   const bootstrap = useCallback(async () => {
     try {
@@ -412,7 +428,7 @@ export function App() {
 
   async function handleOpenJobsDrawer() {
     setShowJobsDrawer(true);
-    await loadJobs();
+    await Promise.all([loadJobs(), loadColabUsage(false)]);
     if (unreadJobCount > 0) {
       await api.markJobsSeen().catch(() => {});
       setUnreadJobCount(0);
@@ -590,6 +606,9 @@ export function App() {
         <JobsDrawer
           jobs={jobs}
           colabAvailable={Boolean(health?.capabilities.colab_available)}
+          usage={colabUsage}
+          loadingUsage={loadingColabUsage}
+          onRefreshUsage={() => loadColabUsage(true)}
           gpuMode={colabGpuMode}
           onGpuModeChange={setColabGpuMode}
           onClose={() => setShowJobsDrawer(false)}

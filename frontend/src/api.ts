@@ -6,6 +6,7 @@ import type {
   BookSummary,
   ColabJobSummary,
   ColabJobsListResponse,
+  ColabUsageResponse,
   ComicPagesResponse,
   HealthResponse,
   ReadingProgressResponse,
@@ -120,6 +121,9 @@ export const api = {
     }),
 
   listJobs: (limit = 30) => request<ColabJobsListResponse>(`/api/jobs?limit=${limit}`),
+
+  getColabUsage: (refresh = false) =>
+    request<ColabUsageResponse>(`/api/jobs/colab/usage${refresh ? "?refresh=true" : ""}`),
 
   getJob: (jobId: string) => request<ColabJobSummary>(`/api/jobs/${jobId}`),
 

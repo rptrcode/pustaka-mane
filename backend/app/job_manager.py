@@ -309,6 +309,9 @@ class ColabJobManager:
             updated = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
         return _row_to_job_summary(updated) if updated is not None else None
 
+    def get_usage(self, *, force_refresh: bool = False):
+        return self._runner.get_usage(force_refresh=force_refresh)
+
     def mark_all_seen(self) -> int:
         now = utc_now_iso()
         with self._db.connect() as conn:
