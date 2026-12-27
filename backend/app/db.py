@@ -47,9 +47,39 @@ CREATE TABLE IF NOT EXISTS reading_progress (
     FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS processing_jobs (
+    id TEXT PRIMARY KEY,
+    book_id TEXT,
+    source_title TEXT NOT NULL,
+    source_filename TEXT NOT NULL,
+    source_path TEXT NOT NULL,
+    job_type TEXT NOT NULL DEFAULT 'comic_colorize',
+    status TEXT NOT NULL DEFAULT 'queued'
+        CHECK(status IN ('queued','provisioning','uploading','running','downloading','completed','failed','cancelled')),
+    gpu_requested TEXT NOT NULL DEFAULT 'L4',
+    gpu_used TEXT,
+    progress_percent REAL NOT NULL DEFAULT 0.0,
+    stage_message TEXT NOT NULL DEFAULT '',
+    total_pages INTEGER NOT NULL DEFAULT 0,
+    processed_pages INTEGER NOT NULL DEFAULT 0,
+    skipped_color_pages INTEGER NOT NULL DEFAULT 0,
+    output_book_id TEXT,
+    output_title TEXT,
+    error_message TEXT,
+    log_tail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    seen_at TEXT,
+    FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE SET NULL,
+    FOREIGN KEY (output_book_id) REFERENCES books(id) ON DELETE SET NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_books_format ON books(format);
 CREATE INDEX IF NOT EXISTS idx_books_status ON books(status);
 CREATE INDEX IF NOT EXISTS idx_books_last_opened ON books(last_opened_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON processing_jobs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON processing_jobs(status);
 """
 
 

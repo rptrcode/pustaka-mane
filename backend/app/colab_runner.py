@@ -1,0 +1,381 @@
+"""Colab GPU CLI runner reusing host `google-colab-cli` keyring credentials."""
+
+from __future__ import annotations
+
+import logging
+import re
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from .config import AppConfig, detect_colab_binary
+
+_LOG = logging.getLogger(__name__)
+
+_STAGE_RE = re.compile(r"^PUSTAKA_STAGE\s+(.+)$")
+_PROGRESS_RE = re.compile(r"^PUSTAKA_PROGRESS\s+(\d+)\s+(\d+)\s+(\d+)$")
+
+CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+class ColabCancelledError(RuntimeError):
+    """Raised when a Colab job is cancelled by the user."""
+
+
+class ColabRunnerError(RuntimeError):
+    """Raised when a Colab CLI step fails."""
+
+
+@dataclass
+class ColabRunResult:
+    gpu_used: str
+    output_path: Path
+    total_pages: int
+    processed_pages: int
+    skipped_color_pages: int
+
+
+def parse_gpu_candidates(gpu: str, *, allow_t4_fallback: bool) -> list[str]:
+    primary = (gpu or "L4").strip().upper()
+    candidates = [primary]
+    if allow_t4_fallback and "T4" not in candidates:
+        candidates.append("T4")
+    return candidates
+
+
+def _format_elapsed(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    if total < 60:
+        return f"{total}s"
+    mins, secs = divmod(total, 60)
+    if mins < 60:
+        return f"{mins}m{secs:02d}s"
+    hours, rem_mins = divmod(mins, 60)
+    return f"{hours}h{rem_mins:02d}m"
+
+
+class ColabComicRunner:
+    """Runs comic colorization on Google Colab via `google-colab-cli` (`colab`)."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        cmd_runner: CommandRunner | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._config = config
+        self._cmd_runner = cmd_runner
+        self._sleep = sleep_fn
+
+    def _invoke(
+        self,
+        cmd: list[str],
+        *,
+        label: str,
+        input_text: str | None = None,
+        on_line: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        heartbeat_interval_sec: float = 0.0,
+    ) -> subprocess.CompletedProcess[str]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ColabCancelledError("Job cancelled before step started")
+
+        if self._cmd_runner is not None:
+            try:
+                proc = self._cmd_runner(cmd, input_text=input_text)
+            except TypeError:
+                proc = self._cmd_runner(cmd)
+            if on_line and proc.stdout:
+                for raw in proc.stdout.splitlines():
+                    if raw.strip():
+                        on_line(raw.strip())
+            return proc
+
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE if input_text is not None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+
+        stdin_thread: threading.Thread | None = None
+        if input_text is not None and proc.stdin is not None:
+            def _write_stdin() -> None:
+                assert proc.stdin is not None
+                try:
+                    proc.stdin.write(input_text)
+                    proc.stdin.flush()
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+
+            stdin_thread = threading.Thread(target=_write_stdin, daemon=True)
+            stdin_thread.start()
+
+        start_ts = time.monotonic()
+        lock = threading.Lock()
+        timing = {"last_out": start_ts, "last_hb": start_ts}
+        stop_bg = threading.Event()
+
+        def _watcher_loop() -> None:
+            while not stop_bg.wait(0.5):
+                if cancel_event is not None and cancel_event.is_set():
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                    return
+                if heartbeat_interval_sec > 0 and on_line is not None:
+                    now = time.monotonic()
+                    with lock:
+                        silent = now - timing["last_out"]
+                        since_hb = now - timing["last_hb"]
+                        emit_hb = silent >= heartbeat_interval_sec and since_hb >= heartbeat_interval_sec
+                        if emit_hb:
+                            timing["last_hb"] = now
+                    if emit_hb:
+                        ts = datetime.now().strftime("%H:%M:%S")
+                        on_line(
+                            f"[{ts}] [colab hb] {label} | elapsed={_format_elapsed(now - start_ts)}"
+                        )
+
+        watcher = threading.Thread(target=_watcher_loop, daemon=True)
+        watcher.start()
+
+        tail: list[str] = []
+        try:
+            if proc.stdout is not None:
+                for raw in proc.stdout:
+                    with lock:
+                        timing["last_out"] = time.monotonic()
+                    line = raw.rstrip("\r\n")
+                    if line:
+                        if on_line:
+                            on_line(line)
+                        tail.append(line)
+                        if len(tail) > 60:
+                            tail.pop(0)
+            rc = proc.wait()
+        finally:
+            stop_bg.set()
+            watcher.join(timeout=1.5)
+            if stdin_thread is not None:
+                stdin_thread.join(timeout=1.0)
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise ColabCancelledError("Job cancelled during execution")
+
+        return subprocess.CompletedProcess(cmd, rc, "\n".join(tail), "")
+
+    def _run_checked(
+        self,
+        cmd: list[str],
+        *,
+        label: str,
+        input_text: str | None = None,
+        on_line: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        retries: int = 0,
+        retry_wait_sec: int = 0,
+        heartbeat_interval_sec: float = 0.0,
+    ) -> subprocess.CompletedProcess[str]:
+        last_err: ColabRunnerError | None = None
+        for attempt in range(max(0, retries) + 1):
+            proc = self._invoke(
+                cmd,
+                label=label,
+                input_text=input_text,
+                on_line=on_line,
+                cancel_event=cancel_event,
+                heartbeat_interval_sec=heartbeat_interval_sec,
+            )
+            if proc.returncode == 0:
+                return proc
+            detail = (proc.stderr or proc.stdout or "").strip()
+            last_err = ColabRunnerError(
+                f"Colab command failed ({label}, exit {proc.returncode}): {detail[-400:]}"
+            )
+            if attempt < retries:
+                if on_line:
+                    on_line(
+                        f"[colab] {label} failed (exit {proc.returncode}); "
+                        f"retrying {attempt + 1}/{retries} in {retry_wait_sec}s..."
+                    )
+                if retry_wait_sec > 0:
+                    self._sleep(retry_wait_sec)
+        assert last_err is not None
+        raise last_err
+
+    def colorize_comic(
+        self,
+        *,
+        input_path: Path,
+        output_path: Path,
+        gpu: str | None = None,
+        on_status: Callable[[str, str, float | None], None] | None = None,
+        on_progress: Callable[[int, int, int], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> ColabRunResult:
+        cfg = self._config.colab
+        if not cfg.enabled:
+            raise ColabRunnerError("Colab processing is disabled in config.yaml")
+
+        colab_exe = detect_colab_binary(cfg.cli_binary) if self._cmd_runner is None else cfg.cli_binary
+        if not colab_exe:
+            raise ColabRunnerError(
+                f"Colab CLI '{cfg.cli_binary}' not found on PATH or ~/.local/bin. "
+                "Install google-colab-cli and sign in first."
+            )
+
+        worker_script = self._config.colab_worker_path
+        if not worker_script.is_file():
+            raise ColabRunnerError(f"Colab worker script not found: {worker_script}")
+
+        candidates = parse_gpu_candidates(
+            gpu or cfg.default_gpu,
+            allow_t4_fallback=cfg.allow_t4_fallback,
+        )
+        session_name = f"{cfg.session_prefix}-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+        ext = input_path.suffix.lower() or ".cbz"
+        remote_input = f"/content/input_comic{ext}"
+        remote_output = "/content/output_comic.cbz"
+        remote_script = "/content/colorize_comic.py"
+
+        stats = {"processed": 0, "total": 0, "skipped": 0}
+
+        def _handle_line(line: str) -> None:
+            if on_log:
+                on_log(line)
+            if m := _STAGE_RE.match(line):
+                if on_status:
+                    on_status("running", m.group(1), None)
+            elif m := _PROGRESS_RE.match(line):
+                processed, total, skipped = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                stats["processed"] = processed
+                stats["total"] = total
+                stats["skipped"] = skipped
+                if on_progress:
+                    on_progress(processed, total, skipped)
+
+        # 1. Provision GPU runtime
+        gpu_used: str | None = None
+        last_err: Exception | None = None
+        for idx, cand in enumerate(candidates):
+            if on_status:
+                on_status("provisioning", f"Provisioning Colab {cand} GPU...", 2.0)
+            try:
+                self._run_checked(
+                    [colab_exe, "new", "-s", session_name, "--gpu", cand],
+                    label=f"provision {cand}",
+                    on_line=_handle_line,
+                    cancel_event=cancel_event,
+                    retries=cfg.provision_retries,
+                    retry_wait_sec=cfg.provision_retry_wait_sec,
+                    heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+                )
+                gpu_used = cand
+                break
+            except ColabRunnerError as exc:
+                last_err = exc
+                if idx + 1 < len(candidates) and on_log:
+                    on_log(f"[colab] Falling back from {cand} to {candidates[idx + 1]}...")
+        if gpu_used is None:
+            assert last_err is not None
+            raise last_err
+
+        try:
+            # 2. Upload worker script & comic archive
+            if on_status:
+                on_status("uploading", f"Uploading {input_path.name} to Colab {gpu_used}...", 8.0)
+            self._run_checked(
+                [colab_exe, "upload", "-s", session_name, str(worker_script), remote_script],
+                label="upload worker script",
+                on_line=_handle_line,
+                cancel_event=cancel_event,
+                retries=cfg.upload_retries,
+                retry_wait_sec=cfg.upload_retry_wait_sec,
+                heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+            )
+            self._run_checked(
+                [colab_exe, "upload", "-s", session_name, str(input_path), remote_input],
+                label=f"upload {input_path.name}",
+                on_line=_handle_line,
+                cancel_event=cancel_event,
+                retries=cfg.upload_retries,
+                retry_wait_sec=cfg.upload_retry_wait_sec,
+                heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+            )
+
+            # 3. Execute colorization on Colab GPU
+            if on_status:
+                on_status("running", f"Starting colorization on Colab {gpu_used}...", 12.0)
+            exec_code = (
+                "import subprocess, sys\n"
+                f"rc = subprocess.call([sys.executable, {remote_script!r}, "
+                f"'--input', {remote_input!r}, '--output', {remote_output!r}])\n"
+                "if rc != 0:\n"
+                "    raise SystemExit(rc)\n"
+            )
+            self._run_checked(
+                [
+                    colab_exe,
+                    "exec",
+                    "-s",
+                    session_name,
+                    "--timeout",
+                    "0",
+                    "--env",
+                    "PYTHONUNBUFFERED=1",
+                ],
+                label="colorize comic",
+                input_text=exec_code,
+                on_line=_handle_line,
+                cancel_event=cancel_event,
+                heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+            )
+
+            # 4. Download colorized CBZ
+            if on_status:
+                on_status("downloading", "Downloading colorized comic from Colab...", 94.0)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            self._run_checked(
+                [colab_exe, "download", "-s", session_name, remote_output, str(output_path)],
+                label="download result",
+                on_line=_handle_line,
+                cancel_event=cancel_event,
+                retries=cfg.upload_retries,
+                retry_wait_sec=cfg.upload_retry_wait_sec,
+                heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+            )
+        finally:
+            try:
+                self._invoke([colab_exe, "stop", "-s", session_name], label="stop runtime")
+            except Exception as exc:  # pragma: no cover - defensive cleanup
+                _LOG.warning("Failed to stop Colab session %s: %s", session_name, exc)
+
+        return ColabRunResult(
+            gpu_used=gpu_used,
+            output_path=output_path,
+            total_pages=stats["total"],
+            processed_pages=stats["processed"],
+            skipped_color_pages=stats["skipped"],
+        )

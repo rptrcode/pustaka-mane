@@ -9,7 +9,7 @@ from ..auth import (
     set_session_cookie,
     verify_password,
 )
-from ..config import detect_cbr_tool
+from ..config import detect_cbr_tool, detect_colab_binary
 from ..schemas import (
     AppSettings,
     AuthStatusResponse,
@@ -25,6 +25,7 @@ router = APIRouter(prefix="/api", tags=["system"])
 def health(request: Request) -> HealthResponse:
     config = request.app.state.config
     cbr_tool = detect_cbr_tool()
+    colab_bin = detect_colab_binary(config.colab.cli_binary) if config.colab.enabled else None
     return HealthResponse(
         auth_enabled=config.auth.enabled,
         capabilities=Capabilities(
@@ -40,6 +41,9 @@ def health(request: Request) -> HealthResponse:
             cb7=True,
             cbr_available=cbr_tool is not None,
             cbr_tool=cbr_tool,
+            colab_enabled=config.colab.enabled,
+            colab_available=colab_bin is not None,
+            colab_default_gpu=config.colab.default_gpu,
         ),
     )
 

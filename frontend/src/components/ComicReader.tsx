@@ -14,6 +14,9 @@ import type {
 interface ComicReaderProps {
   book: BookSummary;
   settings: AppSettings;
+  colabAvailable?: boolean;
+  colabDefaultGpu?: string;
+  onColorizeBook?: () => void;
   onSettingsChange: (next: AppSettings) => void;
   onSaveProgress: (page: number, percent: number) => void;
   onBack: () => void;
@@ -39,6 +42,9 @@ const FITS: { value: ComicFit; label: string }[] = [
 export function ComicReader({
   book,
   settings,
+  colabAvailable = false,
+  colabDefaultGpu = "L4",
+  onColorizeBook,
   onSettingsChange,
   onSaveProgress,
   onBack,
@@ -365,6 +371,26 @@ export function ComicReader({
                 ))}
               </div>
             </div>
+
+            {colabAvailable && onColorizeBook && (
+              <div className="control-group" style={{ marginTop: "1.25rem", paddingTop: "1rem", borderTop: "1px solid var(--border)" }}>
+                <label>Colab GPU Colorization</label>
+                <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", margin: "0 0 0.6rem" }}>
+                  Colorizes B&amp;W pages on Colab {colabDefaultGpu} while keeping existing color pages untouched.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ width: "100%" }}
+                  onClick={() => {
+                    setShowControls(false);
+                    onColorizeBook();
+                  }}
+                >
+                  Colorize B&amp;W Pages ({colabDefaultGpu})
+                </button>
+              </div>
+            )}
           </aside>
         )}
       </div>

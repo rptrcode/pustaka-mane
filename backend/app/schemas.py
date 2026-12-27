@@ -12,6 +12,17 @@ ComicLayout = Literal["single", "double", "webtoon"]
 ComicDirection = Literal["ltr", "rtl"]
 ComicFit = Literal["fit-height", "fit-width", "original"]
 ReadingStatus = Literal["unread", "reading", "finished"]
+ColabJobType = Literal["comic_colorize"]
+ColabJobStatus = Literal[
+    "queued",
+    "provisioning",
+    "uploading",
+    "running",
+    "downloading",
+    "completed",
+    "failed",
+    "cancelled",
+]
 
 
 class AppSettings(BaseModel):
@@ -40,6 +51,9 @@ class Capabilities(BaseModel):
     cb7: bool = True
     cbr_available: bool = False
     cbr_tool: str | None = None
+    colab_enabled: bool = False
+    colab_available: bool = False
+    colab_default_gpu: str = "L4"
 
 
 class HealthResponse(BaseModel):
@@ -118,3 +132,38 @@ class ScanResult(BaseModel):
     updated: int
     removed: int
     total_books: int
+
+
+class ColabBookJobRequest(BaseModel):
+    job_type: ColabJobType = "comic_colorize"
+    gpu: str | None = None
+
+
+class ColabJobSummary(BaseModel):
+    id: str
+    book_id: str | None = None
+    source_title: str
+    source_filename: str
+    job_type: ColabJobType
+    status: ColabJobStatus
+    gpu_requested: str
+    gpu_used: str | None = None
+    progress_percent: float = 0.0
+    stage_message: str = ""
+    total_pages: int = 0
+    processed_pages: int = 0
+    skipped_color_pages: int = 0
+    output_book_id: str | None = None
+    output_title: str | None = None
+    error_message: str | None = None
+    log_tail: str = ""
+    created_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    seen_at: str | None = None
+
+
+class ColabJobsListResponse(BaseModel):
+    jobs: list[ColabJobSummary]
+    active_count: int
+    unread_count: int

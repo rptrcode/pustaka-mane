@@ -8,6 +8,7 @@
 | **Format Extractors** | `PyMuPDF`, `Pillow`, `rarfile`, `py7zr`, `zipfile` | Cover thumbnails, EPUB/MOBI/PDF/MD metadata, `ComicInfo.xml` parsing, on-demand comic page streaming |
 | **Frontend PWA** | React, TypeScript, Vite, `vite-plugin-pwa` | Responsive library UI, unified reader shell, Settings screen, installable offline PWA |
 | **Reader Engines** | `foliate-js`, `PDF.js`, `markdown-it` + `DOMPurify` | Native rendering for EPUB/MOBI/AZW3/FB2, PDF, Markdown/TXT, and streamed comic pages |
+| **Colab GPU Worker** | `google-colab-cli` (`colab`), `colab/colorize_comic.py` | Remote L4 GPU comic B&W page colorization (auto-skipping existing color pages), background job queue & PWA notifications |
 | **Offline Layer** | Workbox, `OPFS` / `IndexedDB` | App shell precaching, explicit book/comic downloads, offline progress & annotation sync queue |
 
 ---

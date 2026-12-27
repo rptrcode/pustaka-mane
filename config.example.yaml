@@ -32,3 +32,17 @@ scanner:
   scan_on_startup: true
   watch_filesystem: false
   cover_max_width: 480
+
+colab:
+  # Reuses host `google-colab-cli` keyring credentials (never store tokens here).
+  enabled: true
+  cli_binary: "colab"
+  default_gpu: "L4"
+  allow_t4_fallback: false
+  provision_retries: 3
+  provision_retry_wait_sec: 60
+  upload_retries: 3
+  upload_retry_wait_sec: 10
+  heartbeat_interval_sec: 30
+  session_prefix: "pustaka"
+  worker_script: "./colab/colorize_comic.py"

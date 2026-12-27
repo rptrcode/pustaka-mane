@@ -16,9 +16,15 @@ interface LibraryViewProps {
   onToggleView: () => void;
   onOpenBook: (book: BookSummary) => void;
   onUploadFiles: (files: FileList | File[]) => Promise<void>;
+  onUploadForColab: (files: FileList | File[]) => Promise<void>;
+  onColorizeBook: (book: BookSummary) => Promise<void>;
+  colabAvailable: boolean;
+  colabDefaultGpu: string;
   onScan: () => Promise<void>;
   onDeleteBook: (book: BookSummary) => Promise<void>;
 }
+
+const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
 
 const STATUS_OPTIONS: { value: ReadingStatus | ""; label: string }[] = [
   { value: "", label: "All" },
@@ -60,10 +66,15 @@ export function LibraryView({
   onToggleView,
   onOpenBook,
   onUploadFiles,
+  onUploadForColab,
+  onColorizeBook,
+  colabAvailable,
+  colabDefaultGpu,
   onScan,
   onDeleteBook,
 }: LibraryViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const colabInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -72,6 +83,16 @@ export function LibraryView({
     setBusy(true);
     try {
       await onUploadFiles(files);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleColabFiles(files: FileList | File[]) {
+    if (!files.length) return;
+    setBusy(true);
+    try {
+      await onUploadForColab(files);
     } finally {
       setBusy(false);
     }
@@ -150,6 +171,32 @@ export function LibraryView({
         >
           Upload Book
         </button>
+        {colabAvailable && (
+          <>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => colabInputRef.current?.click()}
+              disabled={busy}
+              title={`Upload comic (.cbz/.cbr/.cb7) to colorize B&W pages on Colab ${colabDefaultGpu} GPU`}
+            >
+              Upload → Colab {colabDefaultGpu}
+            </button>
+            <input
+              ref={colabInputRef}
+              type="file"
+              accept=".cbz,.cbr,.cb7"
+              multiple
+              hidden
+              onChange={(e) => {
+                if (e.target.files) {
+                  void handleColabFiles(e.target.files);
+                  e.target.value = "";
+                }
+              }}
+            />
+          </>
+        )}
         <input
           ref={fileInputRef}
           type="file"
@@ -264,26 +311,42 @@ export function LibraryView({
                   </div>
                   <div
                     className="book-meta"
-                    style={{ marginTop: "0.55rem", justifyContent: "space-between" }}
+                    style={{ marginTop: "0.55rem", justifyContent: "space-between", gap: "0.4rem" }}
                   >
                     <span>{book.source_type === "uploaded" ? "Uploaded" : "Library folder"}</span>
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      style={{ padding: "0.2rem 0.5rem", fontSize: "0.78rem" }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const promptText =
-                          book.source_type === "uploaded"
-                            ? `Delete uploaded file "${book.title}"?`
-                            : `Remove "${book.title}" from the library index? (Original file on disk will NOT be deleted.)`;
-                        if (window.confirm(promptText)) {
-                          void onDeleteBook(book);
-                        }
-                      }}
-                    >
-                      Remove
-                    </button>
+                    <div style={{ display: "flex", gap: "0.35rem" }}>
+                      {colabAvailable && COMIC_FORMATS.has(book.format) && (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: "0.2rem 0.5rem", fontSize: "0.78rem" }}
+                          title={`Colorize B&W pages on Colab ${colabDefaultGpu} GPU`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onColorizeBook(book);
+                          }}
+                        >
+                          Colorize
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        style={{ padding: "0.2rem 0.5rem", fontSize: "0.78rem" }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const promptText =
+                            book.source_type === "uploaded"
+                              ? `Delete uploaded file "${book.title}"?`
+                              : `Remove "${book.title}" from the library index? (Original file on disk will NOT be deleted.)`;
+                          if (window.confirm(promptText)) {
+                            void onDeleteBook(book);
+                          }
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

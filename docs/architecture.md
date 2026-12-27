@@ -36,32 +36,39 @@ flowchart LR
             direction TB
             LibrarySvc["Library & Scanner Service\n(Watchdog + Metadata)"]:::service
             FormatSvc["Format & Comic Streamer\n(Covers + CBR/CBZ/CB7 Pages)"]:::service
+            ColabSvc["Colab GPU Job Manager\n(Queue + colab CLI Runner)"]:::service
             ReaderSvc["Reading State & Stats\n(Progress, Highlights, Export)"]:::service
             SettingsSvc["Settings Service\n(/api/settings)"]:::service
         end
 
         subgraph Persistence["Persistence & Storage"]
             direction TB
-            SQLite[("SQLite DB\n(Metadata, Progress,\nAnnotations, Settings)")]:::store
-            ConfigYAML[("config.yaml\n(Server Config)")]:::store
+            SQLite[("SQLite DB\n(Metadata, Progress,\nJobs, Settings)")]:::store
+            ConfigYAML[("config.yaml\n(Server & Colab Config)")]:::store
             MediaDisk[("Local Disk\n(Library Folders,\nUpload Inbox, Covers)")]:::store
         end
 
         API --> AuthGuard
         AuthGuard --> LibrarySvc
         AuthGuard --> FormatSvc
+        AuthGuard --> ColabSvc
         AuthGuard --> ReaderSvc
         AuthGuard --> SettingsSvc
 
         LibrarySvc --> SQLite
         LibrarySvc --> MediaDisk
         FormatSvc --> MediaDisk
+        ColabSvc --> SQLite
+        ColabSvc --> MediaDisk
         ReaderSvc --> SQLite
         SettingsSvc --> SQLite
         API --> ConfigYAML
     end
 
+    ColabGPU["Google Colab L4 GPU\n(google-colab-cli +\nMangaColorizationV2)"]:::external
+
     PWA -->|"HTTPS / LAN / Tailscale\n(REST + File/Page Streams)"| API
+    ColabSvc -->|"colab CLI\n(Host Keyring Auth)"| ColabGPU
 
     style ClientBoundary fill:#ffffff,stroke:#1d5fa7,stroke-width:2px,color:#0f4c81
     style ServerBoundary fill:#ffffff,stroke:#1d5fa7,stroke-width:2px,color:#0f4c81
@@ -83,6 +90,7 @@ The FastAPI backend is organized into clean domain modules with explicit boundar
 | `scanner/` | Recursive scan + `watchdog` filesystem watcher over configured `library_paths` and `upload_dir`; deduplication via content hash (`sha256`) & path tracking; never mutates source library folders | `watchdog` |
 | `extractors/` | Per-format metadata & cover extraction: EPUB (OPF/cover), MOBI/AZW3 (PalmDOC/EXTH header & cover), PDF (`PyMuPDF`), Markdown/TXT (frontmatter/H1 title), Comics (`ComicInfo.xml` + first page thumbnail) | `PyMuPDF`, `Pillow`, `zipfile`, `rarfile`, `py7zr` |
 | `comics/` | Archive page indexing (natural sort) and on-demand page streaming (`/api/books/{id}/pages/{n}`) with optional LRU disk thumbnail/page cache | `rarfile` (`unrar`/`bsdtar`), `zipfile`, `py7zr`, `Pillow` |
+| `colab_runner` & `job_manager` | Single-worker background queue invoking host `google-colab-cli` (reusing host keyring auth, L4 GPU default) with `colab/colorize_comic.py` to auto-detect B&W comic pages, colorize via MangaColorizationV2, preserve color pages untouched, and index `[Colorized].cbz` outputs | `google-colab-cli` (`colab`), `sqlite3` |
 | `library/` | CRUD for books, shelves/collections, tags, series grouping, reading status, and file upload handling | `FastAPI` |
 | `reading/` | Sync endpoints for reading progress (locator + percentage), bookmarks, highlights/notes, Markdown export, and reading session logs/stats | `FastAPI` |
 | `settings/` | Persisted UI app settings (`GET/PUT /api/settings`) backed by SQLite `app_settings` | `FastAPI` |
@@ -110,6 +118,10 @@ The FastAPI backend is organized into clean domain modules with explicit boundar
   - `GET/POST/PATCH/DELETE /api/books/{id}/highlights`
   - `GET /api/books/{id}/highlights/export.md` — download Markdown export of highlights & notes
   - `POST /api/stats/sessions`, `GET /api/stats/summary` — reading time, finished counts, streaks
+- **Colab GPU Processing & Notifications:**
+  - `POST /api/jobs/colab/upload` — upload comic archive (`.cbz`/`.cbr`/`.cb7`) and enqueue Colab L4 colorization
+  - `POST /api/jobs/colab/books/{book_id}` — enqueue an existing library comic without re-uploading
+  - `GET /api/jobs`, `GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/cancel`, `POST /api/jobs/mark-seen`
 - **UI Settings:**
   - `GET/PUT /api/settings` — reader themes, typography, comic defaults, library view preferences
 

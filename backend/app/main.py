@@ -9,15 +9,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from .colab_runner import ColabComicRunner
 from .config import REPO_ROOT, AppConfig, load_config
 from .db import Database
-from .routes import books, system
+from .job_manager import ColabJobManager
+from .routes import books, jobs, system
 from .scanner import scan_library
 
 
-def create_app(config: AppConfig | None = None) -> FastAPI:
+def create_app(
+    config: AppConfig | None = None,
+    *,
+    colab_runner: ColabComicRunner | None = None,
+) -> FastAPI:
     cfg = config or load_config()
     db = Database(cfg.db_path)
+    job_manager = ColabJobManager(cfg, db, runner=colab_runner)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -25,7 +32,11 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         cfg.upload_path.mkdir(parents=True, exist_ok=True)
         if cfg.scanner.scan_on_startup:
             scan_library(cfg, db)
-        yield
+        job_manager.start()
+        try:
+            yield
+        finally:
+            job_manager.stop()
 
     app = FastAPI(
         title="Pustaka Mane",
@@ -34,6 +45,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     )
     app.state.config = cfg
     app.state.db = db
+    app.state.job_manager = job_manager
+    app.state.colab_skip_binary_check = colab_runner is not None
 
     if cfg.server.cors_origins:
         app.add_middleware(
@@ -46,6 +59,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     app.include_router(system.router)
     app.include_router(books.router)
+    app.include_router(jobs.router)
 
     dist_dir = REPO_ROOT / "frontend" / "dist"
     if dist_dir.is_dir():

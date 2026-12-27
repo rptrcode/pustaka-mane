@@ -6,6 +6,16 @@ export type ComicLayout = "single" | "double" | "webtoon";
 export type ComicDirection = "ltr" | "rtl";
 export type ComicFit = "fit-height" | "fit-width" | "original";
 export type ReadingStatus = "unread" | "reading" | "finished";
+export type ColabJobType = "comic_colorize";
+export type ColabJobStatus =
+  | "queued"
+  | "provisioning"
+  | "uploading"
+  | "running"
+  | "downloading"
+  | "completed"
+  | "failed"
+  | "cancelled";
 
 export interface AppSettings {
   theme: ReaderTheme;
@@ -33,6 +43,9 @@ export interface Capabilities {
   cb7: boolean;
   cbr_available: boolean;
   cbr_tool: string | null;
+  colab_enabled: boolean;
+  colab_available: boolean;
+  colab_default_gpu: string;
 }
 
 export interface HealthResponse {
@@ -107,4 +120,34 @@ export interface ScanResult {
   updated: number;
   removed: number;
   total_books: number;
+}
+
+export interface ColabJobSummary {
+  id: string;
+  book_id: string | null;
+  source_title: string;
+  source_filename: string;
+  job_type: ColabJobType;
+  status: ColabJobStatus;
+  gpu_requested: string;
+  gpu_used: string | null;
+  progress_percent: number;
+  stage_message: string;
+  total_pages: number;
+  processed_pages: number;
+  skipped_color_pages: number;
+  output_book_id: string | null;
+  output_title: string | null;
+  error_message: string | null;
+  log_tail: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  seen_at: string | null;
+}
+
+export interface ColabJobsListResponse {
+  jobs: ColabJobSummary[];
+  active_count: number;
+  unread_count: number;
 }

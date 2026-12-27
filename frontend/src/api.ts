@@ -2,6 +2,8 @@ import type {
   AppSettings,
   AuthStatusResponse,
   BookSummary,
+  ColabJobSummary,
+  ColabJobsListResponse,
   ComicPagesResponse,
   HealthResponse,
   ReadingProgressResponse,
@@ -110,5 +112,37 @@ export const api = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+    }),
+
+  listJobs: (limit = 30) => request<ColabJobsListResponse>(`/api/jobs?limit=${limit}`),
+
+  getJob: (jobId: string) => request<ColabJobSummary>(`/api/jobs/${jobId}`),
+
+  uploadForColab: (file: File, gpu?: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("job_type", "comic_colorize");
+    if (gpu) form.append("gpu", gpu);
+    return request<ColabJobSummary>("/api/jobs/colab/upload", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  startColabBookJob: (bookId: string, gpu?: string) =>
+    request<ColabJobSummary>(`/api/jobs/colab/books/${bookId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ job_type: "comic_colorize", gpu }),
+    }),
+
+  cancelJob: (jobId: string) =>
+    request<ColabJobSummary>(`/api/jobs/${jobId}/cancel`, {
+      method: "POST",
+    }),
+
+  markJobsSeen: () =>
+    request<{ marked_seen: number }>("/api/jobs/mark-seen", {
+      method: "POST",
     }),
 };

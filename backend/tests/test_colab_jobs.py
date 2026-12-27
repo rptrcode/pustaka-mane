@@ -1,0 +1,182 @@
+from __future__ import annotations
+
+import io
+import subprocess
+import time
+import zipfile
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from backend.app.colab_runner import ColabComicRunner
+from backend.app.config import AppConfig, ColabConfig, PathsConfig, ScannerConfig
+from backend.app.main import create_app
+
+
+def _make_sample_cbz_bytes() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        # Page 1: color red square
+        color_img = Image.new("RGB", (64, 64), color=(220, 40, 40))
+        b1 = io.BytesIO()
+        color_img.save(b1, format="JPEG")
+        zf.writestr("001.jpg", b1.getvalue())
+
+        # Page 2: grayscale square
+        bw_img = Image.new("L", (64, 64), color=128)
+        b2 = io.BytesIO()
+        bw_img.save(b2, format="JPEG")
+        zf.writestr("002.jpg", b2.getvalue())
+    return buf.getvalue()
+
+
+def _wait_for_terminal_job(client: TestClient, job_id: str, timeout: float = 5.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        res = client.get(f"/api/jobs/{job_id}")
+        assert res.status_code == 200
+        body = res.json()
+        if body["status"] in ("completed", "failed", "cancelled"):
+            return body
+        time.sleep(0.05)
+    raise AssertionError(f"Job {job_id} did not finish within {timeout}s")
+
+
+def _make_colab_client(
+    tmp_path: Path,
+    cmd_runner,
+    *,
+    allow_t4_fallback: bool = False,
+) -> tuple[TestClient, Path]:
+    lib_dir = tmp_path / "library"
+    upload_dir = tmp_path / "uploads"
+    data_dir = tmp_path / "data"
+    worker_script = tmp_path / "colorize_comic.py"
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    worker_script.write_text("# mock worker\n", encoding="utf-8")
+
+    cfg = AppConfig(
+        paths=PathsConfig(
+            library_dirs=[str(lib_dir)],
+            upload_dir=str(upload_dir),
+            data_dir=str(data_dir),
+        ),
+        scanner=ScannerConfig(scan_on_startup=True),
+        colab=ColabConfig(
+            enabled=True,
+            cli_binary="colab",
+            default_gpu="L4",
+            allow_t4_fallback=allow_t4_fallback,
+            provision_retries=0,
+            provision_retry_wait_sec=0,
+            upload_retries=0,
+            upload_retry_wait_sec=0,
+            heartbeat_interval_sec=0,
+            worker_script=str(worker_script),
+        ),
+        base_dir=tmp_path,
+    )
+    runner = ColabComicRunner(cfg, cmd_runner=cmd_runner, sleep_fn=lambda _: None)
+    app = create_app(cfg, colab_runner=runner)
+    return TestClient(app), lib_dir
+
+
+def test_colab_upload_colorize_and_notifications(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+    cbz_bytes = _make_sample_cbz_bytes()
+
+    def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        sub = cmd[1]
+        if sub == "exec":
+            stdout = "\n".join(
+                [
+                    "PUSTAKA_STAGE Processing 2 pages on CUDA...",
+                    "PUSTAKA_PROGRESS 1 2 1",
+                    "PUSTAKA_PROGRESS 2 2 1",
+                    "PUSTAKA_DONE /content/output_comic.cbz",
+                ]
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout, "")
+        if sub == "download":
+            out_path = Path(cmd[-1])
+            out_path.write_bytes(cbz_bytes)
+            return subprocess.CompletedProcess(cmd, 0, "downloaded", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, _ = _make_colab_client(tmp_path, fake_cmd)
+    with client:
+        res = client.post(
+            "/api/jobs/colab/upload",
+            files={"file": ("gits_01.cbz", cbz_bytes, "application/vnd.comicbook+zip")},
+        )
+        assert res.status_code == 201
+        job = res.json()
+        assert job["gpu_requested"] == "L4"
+
+        done = _wait_for_terminal_job(client, job["id"])
+        assert done["status"] == "completed"
+        assert done["gpu_used"] == "L4"
+        assert done["total_pages"] == 2
+        assert done["processed_pages"] == 2
+        assert done["skipped_color_pages"] == 1
+        assert done["output_book_id"] is not None
+        assert done["seen_at"] is None
+
+        # Verify L4 provisioning and guaranteed stop cleanup
+        assert any(c[1] == "new" and "--gpu" in c and "L4" in c for c in calls)
+        assert any(c[1] == "stop" for c in calls)
+
+        # Unread notification count should be 1 until marked seen
+        list_res = client.get("/api/jobs")
+        assert list_res.status_code == 200
+        assert list_res.json()["unread_count"] == 1
+
+        seen_res = client.post("/api/jobs/mark-seen")
+        assert seen_res.status_code == 200
+        assert seen_res.json()["marked_seen"] == 1
+        assert client.get("/api/jobs").json()["unread_count"] == 0
+
+        # Output colorized comic should be indexed in the library
+        out_book = client.get(f"/api/books/{done['output_book_id']}")
+        assert out_book.status_code == 200
+        assert "Colorized" in out_book.json()["title"]
+
+
+def test_colab_existing_library_book_and_l4_only_failure(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    def fail_l4(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[1] == "new":
+            return subprocess.CompletedProcess(cmd, 1, "", "L4 quota unavailable")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, lib_dir = _make_colab_client(tmp_path, fail_l4, allow_t4_fallback=False)
+    sample_cbz = lib_dir / "Ghost in the Shell 01.cbz"
+    sample_cbz.write_bytes(_make_sample_cbz_bytes())
+    sample_md = lib_dir / "notes.md"
+    sample_md.write_text("# Notes\n", encoding="utf-8")
+
+    with client:
+        client.post("/api/library/scan")
+        books = client.get("/api/books").json()
+        comic = next(b for b in books if b["format"] == "cbz")
+        md = next(b for b in books if b["format"] == "md")
+
+        # Markdown cannot be queued for comic colorization
+        bad_res = client.post(f"/api/jobs/colab/books/{md['id']}", json={})
+        assert bad_res.status_code == 400
+
+        # Existing comic can be queued; L4-only must NOT fall back to T4
+        ok_res = client.post(f"/api/jobs/colab/books/{comic['id']}", json={})
+        assert ok_res.status_code == 201
+        failed = _wait_for_terminal_job(client, ok_res.json()["id"])
+        assert failed["status"] == "failed"
+        assert "L4 quota unavailable" in (failed["error_message"] or "")
+        assert all("T4" not in c for c in calls)
+        assert client.get("/api/jobs").json()["unread_count"] == 1
+        assert sample_cbz.is_file()

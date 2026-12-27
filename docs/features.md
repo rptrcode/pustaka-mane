@@ -26,6 +26,7 @@
 | Reader (UX) | Medium | P0 | Done | Shared reader themes & typography controls | Shipped; Light/Sepia/Dark/OLED, Serif/Sans/Mono, font size, line height, width, reading mode & comic defaults via `/api/settings` |
 | Reader (PDF) | High | P0 | Done | PDF reader (`PDF.js`) | Phase 3 complete; high-DPI canvas + selectable text layer, outline/TOC, fit-width/fit-page/zoom, page progress sync |
 | Reader (Comics) | High | P0 | Done | Server-streamed comic reader (`CBR`, `CBZ`, `CB7`) | Phase 3 complete; on-demand page streaming (`/pages/{n}`), single/double/webtoon, LTR/RTL manga, fit modes, adjacent prefetch |
+| Processing (GPU) | High | P1 | Done | Colab L4 comic colorization & live job notifications | Reuses host `google-colab-cli` keyring auth (L4 only by default); auto-skips color pages, colorizes B&W via MangaColorizationV2, indexes `[Colorized].cbz`, with Jobs drawer, toast & browser notifications |
 | Offline & Sync | High | P0 | Planned | Explicit "Download for Offline" + auto-cache active book (`OPFS`/`IndexedDB`) | Phase 4; includes comic page caching & storage manager UI |
 | Offline & Sync | Medium | P0 | Planned | Offline progress & annotation sync queue | Phase 4; `IndexedDB` mutation queue with reconnect flush |
 | Annotations | Medium | P1 | Planned | Bookmarks, highlights & notes across formats | Phase 5; synced per book with color tags and notes editor |

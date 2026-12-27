@@ -42,11 +42,26 @@ class ScannerConfig(BaseModel):
     cover_max_width: int = 480
 
 
+class ColabConfig(BaseModel):
+    enabled: bool = True
+    cli_binary: str = "colab"
+    default_gpu: str = "L4"
+    allow_t4_fallback: bool = False
+    provision_retries: int = 3
+    provision_retry_wait_sec: int = 60
+    upload_retries: int = 3
+    upload_retry_wait_sec: int = 10
+    heartbeat_interval_sec: int = 30
+    session_prefix: str = "pustaka"
+    worker_script: str = "./colab/colorize_comic.py"
+
+
 class AppConfig(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     paths: PathsConfig = Field(default_factory=PathsConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
     scanner: ScannerConfig = Field(default_factory=ScannerConfig)
+    colab: ColabConfig = Field(default_factory=ColabConfig)
     base_dir: Path = Field(default=REPO_ROOT)
 
     def resolve_path(self, raw_path: str) -> Path:
@@ -71,12 +86,37 @@ class AppConfig(BaseModel):
     def library_paths(self) -> list[Path]:
         return [self.resolve_path(d) for d in self.paths.library_dirs if d.strip()]
 
+    @property
+    def colab_worker_path(self) -> Path:
+        return self.resolve_path(self.colab.worker_script)
+
 
 def detect_cbr_tool() -> str | None:
     for tool in ("unrar", "unar", "bsdtar"):
         found = shutil.which(tool)
         if found:
             return tool
+    return None
+
+
+def detect_colab_binary(preferred: str = "colab") -> str | None:
+    """Resolve `google-colab-cli` from explicit path, PATH, active venv, or ~/.local/bin."""
+    raw = (preferred or "colab").strip()
+    if not raw:
+        raw = "colab"
+    expanded = Path(raw).expanduser()
+    if expanded.is_file() and os.access(expanded, os.X_OK):
+        return str(expanded)
+    found = shutil.which(raw)
+    if found:
+        return found
+    for candidate in (
+        Path.home() / ".local" / "bin" / raw,
+        REPO_ROOT / ".venv" / "bin" / raw,
+        REPO_ROOT / "backend" / ".venv" / "bin" / raw,
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
     return None
 
 
@@ -135,6 +175,16 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         env_overrides.setdefault("auth", {})["password_hash"] = auth_hash
     if auth_secret := os.environ.get("PUSTAKA_AUTH_SESSION_SECRET"):
         env_overrides.setdefault("auth", {})["session_secret"] = auth_secret
+    if colab_enabled := os.environ.get("PUSTAKA_COLAB_ENABLED"):
+        env_overrides.setdefault("colab", {})["enabled"] = colab_enabled.lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+    if colab_cli := os.environ.get("PUSTAKA_COLAB_CLI_BINARY"):
+        env_overrides.setdefault("colab", {})["cli_binary"] = colab_cli
+    if colab_gpu := os.environ.get("PUSTAKA_COLAB_GPU"):
+        env_overrides.setdefault("colab", {})["default_gpu"] = colab_gpu
 
     merged = _deep_merge(raw_data, env_overrides)
     if not merged.get("auth", {}).get("session_secret"):
