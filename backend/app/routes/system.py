@@ -67,7 +67,10 @@ def auth_login(payload: LoginRequest, request: Request, response: Response) -> A
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid password",
         )
-    secure = request.url.scheme == "https"
+    secure = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+    )
     set_session_cookie(
         response=response,
         secret=config.auth.session_secret,

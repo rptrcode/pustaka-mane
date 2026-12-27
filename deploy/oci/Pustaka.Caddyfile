@@ -1,0 +1,29 @@
+pustaka.siritech.cc {
+    request_body {
+        max_size 500MB
+    }
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    @pustaka {
+        path / /icon.svg /assets/* /manifest.webmanifest /sw.js /workbox-*.js /api/health /api/auth/status /api/auth/login /api/auth/logout /api/settings /api/books /api/books/* /api/library/scan /api/jobs /api/jobs/* /api/tracker/books /api/tracker/books/*
+    }
+
+    handle @pustaka {
+        reverse_proxy 127.0.0.1:18765 {
+            transport http {
+                dial_timeout 3s
+                response_header_timeout 120s
+            }
+        }
+    }
+
+    handle {
+        respond 404
+    }
+}

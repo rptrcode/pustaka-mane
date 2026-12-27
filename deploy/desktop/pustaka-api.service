@@ -1,0 +1,16 @@
+[Unit]
+Description=Pustaka Mane loopback API (127.0.0.1:8765)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/code/pustaka-mane
+Environment=PUSTAKA_AUTH_ENABLED=true
+ExecStart=%h/code/pustaka-mane/.venv/bin/python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8765 --proxy-headers
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

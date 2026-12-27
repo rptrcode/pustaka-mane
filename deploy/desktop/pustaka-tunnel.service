@@ -1,0 +1,14 @@
+[Unit]
+Description=Pustaka Mane reverse SSH tunnel to OCI (18765 -> 127.0.0.1:8765)
+Wants=pustaka-api.service network-online.target
+After=pustaka-api.service network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -F %h/.config/pustaka/ssh_config -NT pustaka-tunnel-oci
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
