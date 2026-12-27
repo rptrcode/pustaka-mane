@@ -117,6 +117,7 @@ class EncodedStyleVariant(BaseModel):
 class BookSummary(BaseModel):
     id: str
     title: str
+    filename: str = ""
     author: str
     description: str
     format: str
@@ -236,6 +237,7 @@ class ColabJobSummary(BaseModel):
     gpu_requested: str
     allow_t4_fallback: bool = False
     gpu_used: str | None = None
+    queue_position: int | None = None
     progress_percent: float = 0.0
     stage_message: str = ""
     total_pages: int = 0
@@ -254,6 +256,7 @@ class ColabJobSummary(BaseModel):
 class ColabJobsListResponse(BaseModel):
     jobs: list[ColabJobSummary]
     active_count: int
+    queued_count: int = 0
     unread_count: int
 
 

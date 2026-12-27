@@ -69,11 +69,12 @@ export const api = {
       body: JSON.stringify(settings),
     }),
 
-  listBooks: (params?: { q?: string; status?: string; format?: string }) => {
+  listBooks: (params?: { q?: string; status?: string; format?: string; source_type?: string }) => {
     const search = new URLSearchParams();
     if (params?.q) search.set("q", params.q);
     if (params?.status) search.set("status", params.status);
     if (params?.format) search.set("format", params.format);
+    if (params?.source_type) search.set("source_type", params.source_type);
     const qs = search.toString();
     return request<BookSummary[]>(`/api/books${qs ? `?${qs}` : ""}`);
   },

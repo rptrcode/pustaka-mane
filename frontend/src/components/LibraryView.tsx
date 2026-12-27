@@ -11,9 +11,11 @@ interface LibraryViewProps {
   searchQuery: string;
   statusFilter: ReadingStatus | "";
   formatFilter: string;
+  uploadedOnly: boolean;
   onSearchChange: (q: string) => void;
   onStatusFilterChange: (status: ReadingStatus | "") => void;
   onFormatFilterChange: (fmt: string) => void;
+  onUploadedOnlyChange: (next: boolean) => void;
   onToggleView: () => void;
   onOpenBook: (book: BookSummary) => void;
   onUploadFiles: (files: FileList | File[]) => Promise<void>;
@@ -38,9 +40,11 @@ export function LibraryView({
   searchQuery,
   statusFilter,
   formatFilter,
+  uploadedOnly,
   onSearchChange,
   onStatusFilterChange,
   onFormatFilterChange,
+  onUploadedOnlyChange,
   onToggleView,
   onOpenBook,
   onUploadFiles,
@@ -137,6 +141,14 @@ export function LibraryView({
               {opt.label}
             </button>
           ))}
+          <button
+            type="button"
+            className={`btn ${uploadedOnly ? "btn-active" : ""}`}
+            onClick={() => onUploadedOnlyChange(!uploadedOnly)}
+            title="Show only uploaded files"
+          >
+            {t(lang, "uploadedSource")}
+          </button>
         </div>
 
         <div className="toolbar-actions">

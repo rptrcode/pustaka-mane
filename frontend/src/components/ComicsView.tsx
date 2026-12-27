@@ -8,6 +8,7 @@ import type {
   ColabGpuMode,
   ColorizeMode,
   ReadingStatus,
+  UploadQueueStatus,
 } from "../types";
 
 interface ComicsViewProps {
@@ -19,14 +20,17 @@ interface ComicsViewProps {
   searchQuery: string;
   statusFilter: ReadingStatus | "";
   formatFilter: string;
+  uploadedOnly: boolean;
   onSearchChange: (q: string) => void;
   onStatusFilterChange: (status: ReadingStatus | "") => void;
   onFormatFilterChange: (fmt: string) => void;
+  onUploadedOnlyChange: (next: boolean) => void;
   onToggleView: () => void;
   onOpenBook: (book: BookSummary) => void;
   onOpenBookById: (bookId: string) => Promise<void>;
   onUploadFiles: (files: FileList | File[]) => Promise<void>;
   onUploadForColab: (files: FileList | File[]) => Promise<void>;
+  uploadQueue: UploadQueueStatus;
   onColorizeBook: (book: BookSummary, mode?: ColorizeMode) => Promise<void>;
   onConvertDirectory: (opts: {
     directory: string;
@@ -68,14 +72,17 @@ export function ComicsView({
   searchQuery,
   statusFilter,
   formatFilter,
+  uploadedOnly,
   onSearchChange,
   onStatusFilterChange,
   onFormatFilterChange,
+  onUploadedOnlyChange,
   onToggleView,
   onOpenBook,
   onOpenBookById,
   onUploadFiles,
   onUploadForColab,
+  uploadQueue,
   onColorizeBook,
   onConvertDirectory,
   colabAvailable,
@@ -103,9 +110,23 @@ export function ComicsView({
   const [dirPath, setDirPath] = useState("");
   const [dirRecursive, setDirRecursive] = useState(true);
   const [dirSkipEncoded, setDirSkipEncoded] = useState(true);
+  const [colorFilter, setColorFilter] = useState<"all" | "unprocessed" | "colorized" | "originals">("all");
   const lang = settings.ui_language ?? "kn";
 
   const activeGpuLabel = GPU_MODE_OPTIONS.find((g) => g.value === gpuMode)?.label ?? "L4 only";
+
+  const filteredComics = comics.filter((book) => {
+    if (colorFilter === "unprocessed") {
+      return book.colorize_mode === null && book.encoded_styles.length === 0;
+    }
+    if (colorFilter === "colorized") {
+      return book.colorize_mode !== null;
+    }
+    if (colorFilter === "originals") {
+      return book.colorize_mode === null;
+    }
+    return true;
+  });
 
   useEffect(() => {
     if (!dirPath && directories.length > 0) {
@@ -139,15 +160,10 @@ export function ComicsView({
     }
   }
 
-  async function handleColabFiles(files: FileList | File[]) {
+  function handleColabFiles(files: FileList | File[]) {
     const comicFiles = Array.from(files).filter((f) => /\.(cbz|cbr|cb7)$/i.test(f.name));
     if (!comicFiles.length) return;
-    setBusy(true);
-    try {
-      await onUploadForColab(comicFiles);
-    } finally {
-      setBusy(false);
-    }
+    void onUploadForColab(comicFiles);
   }
 
   async function handleScan() {
@@ -187,6 +203,14 @@ export function ComicsView({
     <main className="main-container">
       {notice && <div className="banner">{notice}</div>}
       {error && <div className="banner error">{error}</div>}
+      {uploadQueue.active && (
+        <div className="banner">
+          Queuing uploads ({uploadQueue.done}/{uploadQueue.total}):{" "}
+          <strong>{uploadQueue.currentName}</strong>
+          {uploadQueue.skipped > 0 ? ` · ${uploadQueue.skipped} skipped` : ""} — you can add more
+          files anytime.
+        </div>
+      )}
 
       {colabAvailable && (
         <section
@@ -419,6 +443,40 @@ export function ComicsView({
               {opt.label}
             </button>
           ))}
+          <button
+            type="button"
+            className={`btn ${uploadedOnly ? "btn-active" : ""}`}
+            onClick={() => onUploadedOnlyChange(!uploadedOnly)}
+            title="Show only uploaded comics"
+          >
+            {t(lang, "uploadedSource")}
+          </button>
+          <button
+            type="button"
+            className={`btn ${colorFilter === "unprocessed" ? "btn-active" : ""}`}
+            onClick={() =>
+              setColorFilter((cur) => (cur === "unprocessed" ? "all" : "unprocessed"))
+            }
+            title="Show only unprocessed comics (no colorized editions yet)"
+          >
+            Unprocessed
+          </button>
+          <button
+            type="button"
+            className={`btn ${colorFilter === "colorized" ? "btn-active" : ""}`}
+            onClick={() => setColorFilter((cur) => (cur === "colorized" ? "all" : "colorized"))}
+            title="Show only colorized comics"
+          >
+            Colorized
+          </button>
+          <button
+            type="button"
+            className={`btn ${colorFilter === "originals" ? "btn-active" : ""}`}
+            onClick={() => setColorFilter((cur) => (cur === "originals" ? "all" : "originals"))}
+            title="Filter out colorized editions (show originals only)"
+          >
+            Hide Colorized
+          </button>
         </div>
 
         <div className="toolbar-actions">
@@ -472,18 +530,35 @@ export function ComicsView({
 
       {loading ? (
         <div className="empty-state">Loading comics &amp; manga...</div>
-      ) : comics.length === 0 ? (
+      ) : filteredComics.length === 0 ? (
         <div className="empty-state">
-          <p style={{ fontSize: "1.05rem", marginBottom: "0.4rem" }}>No comics or manga found yet.</p>
+          <p style={{ fontSize: "1.05rem", marginBottom: "0.4rem" }}>
+            {comics.length > 0 ? "No comics match the active filter." : "No comics or manga found yet."}
+          </p>
           <p style={{ fontSize: "0.9rem", margin: 0 }}>
-            Upload <code>.cbz</code> / <code>.cbr</code> / <code>.cb7</code> archives above or point{" "}
-            <code>paths.library_dirs</code> in <code>config.yaml</code> to your manga folder and
-            click <strong>Rescan</strong>.
+            {comics.length > 0 ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setColorFilter("all");
+                  onUploadedOnlyChange(false);
+                }}
+              >
+                Reset filters
+              </button>
+            ) : (
+              <>
+                Upload <code>.cbz</code> / <code>.cbr</code> / <code>.cb7</code> archives above or
+                point <code>paths.library_dirs</code> in <code>config.yaml</code> to your manga
+                folder and click <strong>Rescan</strong>.
+              </>
+            )}
           </p>
         </div>
       ) : (
         <div className={settings.library_view === "grid" ? "book-grid" : "book-list"}>
-          {comics.map((book) => {
+          {filteredComics.map((book) => {
             const encodedModes = new Set(book.encoded_styles.map((v) => v.mode));
             const isReencodeOpen = reencodeOpenId === book.id;
 

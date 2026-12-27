@@ -76,6 +76,7 @@ export interface EncodedStyleVariant {
 export interface BookSummary {
   id: string;
   title: string;
+  filename: string;
   author: string;
   description: string;
   format: string;
@@ -179,6 +180,7 @@ export interface ColabJobSummary {
   gpu_requested: string;
   allow_t4_fallback: boolean;
   gpu_used: string | null;
+  queue_position: number | null;
   progress_percent: number;
   stage_message: string;
   total_pages: number;
@@ -197,7 +199,16 @@ export interface ColabJobSummary {
 export interface ColabJobsListResponse {
   jobs: ColabJobSummary[];
   active_count: number;
+  queued_count: number;
   unread_count: number;
+}
+
+export interface UploadQueueStatus {
+  active: boolean;
+  total: number;
+  done: number;
+  skipped: number;
+  currentName: string;
 }
 
 export interface ColabUsageResponse {

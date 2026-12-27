@@ -913,3 +913,161 @@ def test_duplicate_upload_check_and_ignore_and_directory_batch_convert(tmp_path:
         assert batch_again.status_code == 201
         assert batch_again.json()["queued_count"] == 0
         assert batch_again.json()["skipped_count"] == 3
+
+
+def test_sequential_non_overlapping_colab_sessions_and_uploaded_files_filter(tmp_path: Path) -> None:
+    import threading
+
+    cbz_a = _make_sample_cbz_bytes()
+    cbz_b = cbz_a + b"\x01"
+    cbz_c = cbz_a + b"\x02"
+
+    lock = threading.Lock()
+    state = {"active": 0, "max_active": 0, "sessions": []}
+
+    def slow_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        sub = cmd[1]
+        if sub == "new":
+            sess = cmd[cmd.index("-s") + 1]
+            with lock:
+                state["active"] += 1
+                state["max_active"] = max(state["max_active"], state["active"])
+                state["sessions"].append(sess)
+            return subprocess.CompletedProcess(cmd, 0, "ready", "")
+        if sub == "exec":
+            time.sleep(0.08)
+            return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
+        if sub == "download":
+            Path(cmd[-1]).write_bytes(cbz_a)
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        if sub == "stop":
+            with lock:
+                state["active"] = max(0, state["active"] - 1)
+            return subprocess.CompletedProcess(cmd, 0, "stopped", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, lib_dir = _make_colab_client(tmp_path, slow_cmd)
+    (lib_dir / "ScannedOnly.cbz").write_bytes(cbz_a + b"\x99")
+
+    with client:
+        r1 = client.post(
+            "/api/jobs/colab/upload",
+            files={"file": ("vol1.cbz", cbz_a, "application/vnd.comicbook+zip")},
+            data={"colorize_mode": "fast"},
+        )
+        r2 = client.post(
+            "/api/jobs/colab/upload",
+            files={"file": ("vol2.cbz", cbz_b, "application/vnd.comicbook+zip")},
+            data={"colorize_mode": "balanced"},
+        )
+        r3 = client.post(
+            "/api/jobs/colab/upload",
+            files={"file": ("vol3.cbz", cbz_c, "application/vnd.comicbook+zip")},
+            data={"colorize_mode": "rich"},
+        )
+        assert r1.status_code == 201 and r2.status_code == 201 and r3.status_code == 201
+
+        # Re-queuing the exact same active book+mode returns the existing active job (no duplicate)
+        dup_active = client.post(
+            f"/api/jobs/colab/books/{r3.json()['book_id']}",
+            json={"colorize_mode": "rich"},
+        )
+        assert dup_active.status_code == 201
+        assert dup_active.json()["id"] == r3.json()["id"]
+
+        for r in (r1, r2, r3):
+            done = _wait_for_terminal_job(client, r.json()["id"], timeout=8.0)
+            assert done["status"] == "completed"
+
+        # Strictly 1 Colab session at a time & unique session names
+        assert state["max_active"] == 1
+        assert len(state["sessions"]) == 3
+        assert len(set(state["sessions"])) == 3
+
+        # source_type=uploaded filter returns only uploaded files (and exposes filename)
+        uploaded = client.get("/api/books?source_type=uploaded").json()
+        assert len(uploaded) >= 3
+        assert all(b["source_type"] == "uploaded" for b in uploaded)
+        assert all(b["filename"].endswith(".cbz") for b in uploaded)
+        assert all("ScannedOnly" not in b["filename"] for b in uploaded)
+
+
+def test_colab_always_stops_session_on_cancel_upload_error_and_exec_error(tmp_path: Path) -> None:
+    import threading
+    from backend.app.colab_runner import ColabCancelledError, ColabRunnerError
+
+    cbz_bytes = _make_sample_cbz_bytes()
+    worker_script = tmp_path / "colorize_comic.py"
+    worker_script.write_text("# mock\n", encoding="utf-8")
+    in_file = tmp_path / "comic.cbz"
+    in_file.write_bytes(cbz_bytes)
+
+    cfg = AppConfig(
+        paths=PathsConfig(data_dir=str(tmp_path / "data")),
+        colab=ColabConfig(
+            enabled=True,
+            cli_binary="colab",
+            worker_script=str(worker_script),
+            provision_retries=0,
+            upload_retries=0,
+            heartbeat_interval_sec=0,
+        ),
+        base_dir=tmp_path,
+    )
+
+    # 1. Cancel triggered during `colab new` -> MUST still call `colab stop`
+    cancel_ev = threading.Event()
+    calls_cancel: list[list[str]] = []
+
+    def cmd_cancel_in_new(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        calls_cancel.append(cmd)
+        if cmd[1] == "new":
+            cancel_ev.set()
+            return subprocess.CompletedProcess(cmd, 0, "ready", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    runner1 = ColabComicRunner(cfg, cmd_runner=cmd_cancel_in_new, sleep_fn=lambda _: None)
+    try:
+        runner1.colorize_comic(
+            input_path=in_file,
+            output_path=tmp_path / "out1.cbz",
+            cancel_event=cancel_ev,
+        )
+        raise AssertionError("Expected ColabCancelledError")
+    except ColabCancelledError:
+        pass
+    assert any(c[1] == "stop" for c in calls_cancel)
+
+    # 2. Upload error -> MUST still call `colab stop`
+    calls_upload_err: list[list[str]] = []
+
+    def cmd_upload_err(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        calls_upload_err.append(cmd)
+        if cmd[1] == "upload":
+            return subprocess.CompletedProcess(cmd, 1, "", "Upload failed: Connection reset")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    runner2 = ColabComicRunner(cfg, cmd_runner=cmd_upload_err, sleep_fn=lambda _: None)
+    try:
+        runner2.colorize_comic(input_path=in_file, output_path=tmp_path / "out2.cbz")
+        raise AssertionError("Expected ColabRunnerError")
+    except ColabRunnerError:
+        pass
+    assert any(c[1] == "stop" for c in calls_upload_err)
+
+    # 3. Exec error -> MUST still call `colab stop`
+    calls_exec_err: list[list[str]] = []
+
+    def cmd_exec_err(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        calls_exec_err.append(cmd)
+        if cmd[1] == "exec":
+            return subprocess.CompletedProcess(cmd, 1, "", "CUDA OOM")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    runner3 = ColabComicRunner(cfg, cmd_runner=cmd_exec_err, sleep_fn=lambda _: None)
+    try:
+        runner3.colorize_comic(input_path=in_file, output_path=tmp_path / "out3.cbz")
+        raise AssertionError("Expected ColabRunnerError")
+    except ColabRunnerError:
+        pass
+    assert any(c[1] == "stop" for c in calls_exec_err)

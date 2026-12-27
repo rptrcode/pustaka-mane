@@ -62,10 +62,11 @@ def list_jobs(
     request: Request,
     limit: int = Query(default=30, ge=1, le=100),
 ) -> ColabJobsListResponse:
-    jobs, active_count, unread_count = request.app.state.job_manager.list_jobs(limit=limit)
+    jobs, active_count, queued_count, unread_count = request.app.state.job_manager.list_jobs(limit=limit)
     return ColabJobsListResponse(
         jobs=jobs,
         active_count=active_count,
+        queued_count=queued_count,
         unread_count=unread_count,
     )
 

@@ -1,19 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { COLORIZE_MODE_OPTIONS, getColorizeModeMeta } from "../colorizeModes";
 import type {
+  BookSummary,
   ColabDirectoryInfo,
   ColabGpuMode,
   ColabJobSummary,
   ColabUsageResponse,
   ColorizeMode,
+  UploadQueueStatus,
 } from "../types";
 
 interface JobsDrawerProps {
   jobs: ColabJobSummary[];
+  uploadedFiles: BookSummary[];
+  uploadQueue: UploadQueueStatus;
   colabAvailable: boolean;
   usage: ColabUsageResponse | null;
   loadingUsage: boolean;
   onRefreshUsage: () => Promise<void>;
+  onRefreshUploadedFiles: () => Promise<void>;
   gpuMode: ColabGpuMode;
   onGpuModeChange: (mode: ColabGpuMode) => void;
   colorizeMode: ColorizeMode;
@@ -33,10 +38,20 @@ interface JobsDrawerProps {
   onCancelJob: (jobId: string) => Promise<void>;
   onRetryJob: (jobId: string, mode: ColabGpuMode) => Promise<void>;
   onReencodeJob: (jobId: string, colorizeMode: ColorizeMode) => Promise<void>;
+  onColorizeBook: (book: BookSummary, mode?: ColorizeMode) => Promise<void>;
+  onDeleteBook: (book: BookSummary) => Promise<void>;
   onOpenBookById: (bookId: string) => Promise<void>;
 }
 
 const ACTIVE_STATUSES = new Set(["queued", "provisioning", "uploading", "running", "downloading"]);
+const RUNNING_STATUSES = new Set(["provisioning", "uploading", "running", "downloading"]);
+const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 const GPU_MODE_OPTIONS: { value: ColabGpuMode; label: string; desc: string }[] = [
   { value: "l4_only", label: "L4 only", desc: "Keep at L4 (5 retries)" },
@@ -75,10 +90,13 @@ function InPlaceConsole({ text }: { text: string }) {
 
 export function JobsDrawer({
   jobs,
+  uploadedFiles,
+  uploadQueue,
   colabAvailable,
   usage,
   loadingUsage,
   onRefreshUsage,
+  onRefreshUploadedFiles,
   gpuMode,
   onGpuModeChange,
   colorizeMode,
@@ -93,12 +111,16 @@ export function JobsDrawer({
   onCancelJob,
   onRetryJob,
   onReencodeJob,
+  onColorizeBook,
+  onDeleteBook,
   onOpenBookById,
 }: JobsDrawerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const [drawerTab, setDrawerTab] = useState<"jobs" | "uploads">("jobs");
   const [consoleOverrides, setConsoleOverrides] = useState<Record<string, boolean>>({});
   const [reencodeJobId, setReencodeJobId] = useState<string | null>(null);
+  const [reencodeBookId, setReencodeBookId] = useState<string | null>(null);
   const [controlsOpen, setControlsOpen] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth >= 768 || jobs.length === 0 : true,
   );
@@ -108,6 +130,9 @@ export function JobsDrawer({
   const [dirSkipEncoded, setDirSkipEncoded] = useState(true);
   const [copiedJobId, setCopiedJobId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+
+  const runningCount = jobs.filter((j) => RUNNING_STATUSES.has(j.status)).length;
+  const queuedCount = jobs.filter((j) => j.status === "queued").length;
 
   useEffect(() => {
     if (!dirPath && directories.length > 0) {
@@ -149,15 +174,10 @@ export function JobsDrawer({
     setNotifPermission(result);
   }
 
-  async function handleFiles(files: FileList | File[]) {
+  function handleFiles(files: FileList | File[]) {
     const comicFiles = Array.from(files).filter((f) => /\.(cbz|cbr|cb7)$/i.test(f.name));
     if (!comicFiles.length) return;
-    setUploading(true);
-    try {
-      await onUploadForColab(comicFiles);
-    } finally {
-      setUploading(false);
-    }
+    void onUploadForColab(comicFiles);
   }
 
   async function handleConvertDir() {
@@ -190,9 +210,9 @@ export function JobsDrawer({
         <div className="jobs-drawer-header">
           <div>
             <strong>Colab GPU Processing</strong>
-            <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "0.12rem" }}>
               {colabAvailable
-                ? "Host colab CLI connected · 5 provision retries"
+                ? "Sequential queue · 1 Colab session at a time"
                 : "Colab CLI unavailable on host"}
             </div>
           </div>
@@ -200,6 +220,156 @@ export function JobsDrawer({
             ✕
           </button>
         </div>
+
+        <div className="drawer-tabs" role="tablist" aria-label="Colab drawer views">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={drawerTab === "jobs"}
+            className={`btn ${drawerTab === "jobs" ? "btn-active" : ""}`}
+            onClick={() => setDrawerTab("jobs")}
+          >
+            Jobs {runningCount + queuedCount > 0 ? `(${runningCount + queuedCount})` : ""}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={drawerTab === "uploads"}
+            className={`btn ${drawerTab === "uploads" ? "btn-active" : ""}`}
+            onClick={() => {
+              setDrawerTab("uploads");
+              void onRefreshUploadedFiles();
+            }}
+          >
+            Uploaded Files ({uploadedFiles.length})
+          </button>
+        </div>
+
+        {drawerTab === "uploads" ? (
+          <div className="jobs-list">
+            {uploadedFiles.length === 0 ? (
+              <div className="empty-state" style={{ padding: "2rem 1rem" }}>
+                <p style={{ margin: "0 0 0.35rem" }}>No uploaded files yet.</p>
+                <p style={{ margin: 0, fontSize: "0.84rem" }}>
+                  Files you upload from Library, Comics &amp; Manga, or Colab appear here.
+                </p>
+              </div>
+            ) : (
+              uploadedFiles.map((file) => {
+                const isComic = COMIC_FORMATS.has(file.format);
+                const encodedModes = new Set(file.encoded_styles.map((v) => v.mode));
+                const showPicker = reencodeBookId === file.id;
+
+                return (
+                  <div key={file.id} className="job-card">
+                    <div className="job-card-top">
+                      <div style={{ minWidth: 0 }}>
+                        <div className="job-title">{file.title}</div>
+                        <div className="job-subtitle" style={{ wordBreak: "break-all" }}>
+                          {file.filename || file.title} · {file.format.toUpperCase()} ·{" "}
+                          {formatFileSize(file.file_size)}
+                        </div>
+                      </div>
+                      {file.colorize_mode && (
+                        <span className={`badge style-badge style-badge-${file.colorize_mode}`}>
+                          {getColorizeModeMeta(file.colorize_mode).shortLabel}
+                        </span>
+                      )}
+                    </div>
+
+                    {isComic && file.encoded_styles.length > 0 && (
+                      <div className="encoded-styles-row" style={{ marginTop: "0.35rem" }}>
+                        <span className="encoded-styles-label">Encoded:</span>
+                        {file.encoded_styles.map((v) => (
+                          <button
+                            key={`${file.id}-${v.mode}`}
+                            type="button"
+                            className={`style-chip style-chip-${v.mode} ${
+                              v.book_id === file.id ? "style-chip-current" : ""
+                            }`}
+                            onClick={() => {
+                              onClose();
+                              void onOpenBookById(v.book_id);
+                            }}
+                          >
+                            {getColorizeModeMeta(v.mode).shortLabel}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="job-actions" style={{ marginTop: "0.5rem" }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
+                        onClick={() => {
+                          onClose();
+                          void onOpenBookById(file.id);
+                        }}
+                      >
+                        Open
+                      </button>
+                      {isComic && colabAvailable && (
+                        <button
+                          type="button"
+                          className={`btn ${showPicker ? "btn-active" : ""}`}
+                          style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
+                          onClick={() =>
+                            setReencodeBookId((cur) => (cur === file.id ? null : file.id))
+                          }
+                        >
+                          {file.encoded_styles.length > 0 ? "Re-encode" : "Colorize"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
+                        onClick={() => {
+                          if (window.confirm(`Delete uploaded file "${file.title}"?`)) {
+                            void onDeleteBook(file);
+                          }
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+
+                    {showPicker && isComic && colabAvailable && (
+                      <div className="reencode-inline-picker" style={{ marginTop: "0.45rem" }}>
+                        <div className="reencode-inline-title">
+                          Encode / re-encode without re-uploading:
+                        </div>
+                        <div className="reencode-inline-buttons">
+                          {COLORIZE_MODE_OPTIONS.map((opt) => {
+                            const already = encodedModes.has(opt.value);
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                className={`btn ${already ? "btn-encoded-done" : ""}`}
+                                style={{ padding: "0.2rem 0.45rem", fontSize: "0.74rem" }}
+                                onClick={() => {
+                                  setReencodeBookId(null);
+                                  setDrawerTab("jobs");
+                                  void onColorizeBook(file, opt.value);
+                                }}
+                              >
+                                {already ? `✓ ${opt.shortLabel}` : opt.shortLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        ) : (
+          <>
 
         {colabAvailable && (
           <div className="colab-quota-bar">
@@ -252,6 +422,18 @@ export function JobsDrawer({
           </div>
         )}
 
+        {(runningCount > 0 || queuedCount > 0 || uploadQueue.active) && (
+          <div className="queue-status-strip">
+            {runningCount > 0 && <span>{runningCount} running</span>}
+            {queuedCount > 0 && <span>{queuedCount} queued</span>}
+            {uploadQueue.active && (
+              <span>
+                Uploading {uploadQueue.done}/{uploadQueue.total} ({uploadQueue.currentName})
+              </span>
+            )}
+          </div>
+        )}
+
         <div className="jobs-drawer-actions">
           <div className="colab-studio-summary" style={{ width: "100%" }}>
             <div className="colab-studio-summary-text">
@@ -264,10 +446,10 @@ export function JobsDrawer({
                 type="button"
                 className="btn btn-primary"
                 style={{ padding: "0.28rem 0.6rem", fontSize: "0.78rem" }}
-                disabled={!colabAvailable || uploading}
+                disabled={!colabAvailable}
                 onClick={() => fileInputRef.current?.click()}
               >
-                {uploading ? "Working…" : "Upload"}
+                {uploadQueue.active ? "+ Add Files" : "Upload"}
               </button>
               <button
                 type="button"
@@ -499,7 +681,11 @@ export function JobsDrawer({
                         {formatJobTime(job.created_at)}
                       </div>
                     </div>
-                    <span className={`job-pill job-pill-${job.status}`}>{job.status}</span>
+                    <span className={`job-pill job-pill-${job.status}`}>
+                      {job.status === "queued" && job.queue_position
+                        ? `Queue #${job.queue_position}`
+                        : job.status}
+                    </span>
                   </div>
 
                   <div className="job-stage">{job.stage_message || job.status}</div>
@@ -656,6 +842,8 @@ export function JobsDrawer({
             })
           )}
         </div>
+          </>
+        )}
       </aside>
     </div>
   );

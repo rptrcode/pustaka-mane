@@ -133,6 +133,7 @@ def _row_to_book_summary(
     return BookSummary(
         id=book_id,
         title=title,
+        filename=Path(str(row["file_path"])).name,
         author=str(row["author"] or ""),
         description=str(row["description"] or ""),
         format=fmt,
@@ -180,6 +181,7 @@ def list_books(
     q: str = Query(default="", max_length=200),
     format: str = Query(default="", max_length=20),
     book_status: str = Query(default="", alias="status", max_length=20),
+    source_type: str = Query(default="", max_length=20),
 ) -> list[BookSummary]:
     clauses: list[str] = []
     params: list[str] = []
@@ -204,6 +206,9 @@ def list_books(
     if book_status.strip():
         clauses.append("b.status = ?")
         params.append(book_status.strip().lower())
+    if source_type.strip().lower() in ("uploaded", "scanned"):
+        clauses.append("b.source_type = ?")
+        params.append(source_type.strip().lower())
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = f"""

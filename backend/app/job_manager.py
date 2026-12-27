@@ -66,7 +66,9 @@ def append_console_line(log_lines: list[str], raw_line: str, max_lines: int = 80
             del log_lines[: len(log_lines) - max_lines]
 
 
-def _row_to_job_summary(row: sqlite3.Row) -> ColabJobSummary:
+def _row_to_job_summary(
+    row: sqlite3.Row, *, queue_position: int | None = None
+) -> ColabJobSummary:
     return ColabJobSummary(
         id=str(row["id"]),
         book_id=row["book_id"],
@@ -80,6 +82,7 @@ def _row_to_job_summary(row: sqlite3.Row) -> ColabJobSummary:
         gpu_requested=str(row["gpu_requested"]),
         allow_t4_fallback=bool(row["allow_t4_fallback"]),
         gpu_used=row["gpu_used"],
+        queue_position=queue_position,
         progress_percent=float(row["progress_percent"] or 0.0),
         stage_message=str(row["stage_message"] or ""),
         total_pages=int(row["total_pages"] or 0),
@@ -154,8 +157,9 @@ class ColabJobManager:
                 ev.set()
         self._queue.put(None)
         if self._thread is not None:
-            self._thread.join(timeout=3.0)
+            self._thread.join(timeout=15.0)
             self._thread = None
+        self._runner.stop_active_session()
 
     def enqueue_job(
         self,
@@ -182,6 +186,23 @@ class ColabJobManager:
         gpu_label = f"{gpu_req} (T4 fallback)" if eff_fallback else gpu_req
 
         with self._db.connect() as conn:
+            # Prevent duplicate active job for the exact same source comic + richness mode
+            if book_id is not None:
+                existing_active = conn.execute(
+                    """
+                    SELECT * FROM processing_jobs
+                    WHERE book_id = ?
+                      AND colorize_mode = ?
+                      AND status IN ('queued','provisioning','uploading','running','downloading')
+                    ORDER BY created_at ASC
+                    LIMIT 1
+                    """,
+                    (book_id, eff_mode),
+                ).fetchone()
+                if existing_active is not None:
+                    q_pos = self._compute_queue_position(conn, str(existing_active["id"]))
+                    return _row_to_job_summary(existing_active, queue_position=q_pos)
+
             conn.execute(
                 """
                 INSERT INTO processing_jobs (
@@ -205,10 +226,24 @@ class ColabJobManager:
                 ),
             )
             row = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+            q_pos = self._compute_queue_position(conn, job_id)
 
         assert row is not None
         self._queue.put(job_id)
-        return _row_to_job_summary(row)
+        return _row_to_job_summary(row, queue_position=q_pos)
+
+    @staticmethod
+    def _compute_queue_position(conn: sqlite3.Connection, job_id: str) -> int | None:
+        queued_ids = [
+            str(r["id"])
+            for r in conn.execute(
+                "SELECT id FROM processing_jobs WHERE status = 'queued' ORDER BY created_at ASC"
+            ).fetchall()
+        ]
+        try:
+            return queued_ids.index(job_id) + 1
+        except ValueError:
+            return None
 
     def retry_job(
         self,
@@ -307,12 +342,17 @@ class ColabJobManager:
             colorize_mode=normalize_colorize_mode(colorize_mode),
         )
 
-    def list_jobs(self, limit: int = 30) -> tuple[list[ColabJobSummary], int, int]:
+    def list_jobs(self, limit: int = 30) -> tuple[list[ColabJobSummary], int, int, int]:
         with self._db.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM processing_jobs ORDER BY created_at DESC LIMIT ?",
                 (limit,),
             ).fetchall()
+            queued_rows = conn.execute(
+                "SELECT id FROM processing_jobs WHERE status = 'queued' ORDER BY created_at ASC"
+            ).fetchall()
+            queue_positions = {str(r["id"]): idx + 1 for idx, r in enumerate(queued_rows)}
+            queued_count = len(queued_rows)
             active_count = int(
                 conn.execute(
                     "SELECT COUNT(*) FROM processing_jobs WHERE status IN ('queued','provisioning','uploading','running','downloading')"
@@ -323,12 +363,20 @@ class ColabJobManager:
                     "SELECT COUNT(*) FROM processing_jobs WHERE status IN ('completed','failed','cancelled') AND seen_at IS NULL"
                 ).fetchone()[0]
             )
-        return [_row_to_job_summary(r) for r in rows], active_count, unread_count
+        return (
+            [_row_to_job_summary(r, queue_position=queue_positions.get(str(r["id"]))) for r in rows],
+            active_count,
+            queued_count,
+            unread_count,
+        )
 
     def get_job(self, job_id: str) -> ColabJobSummary | None:
         with self._db.connect() as conn:
             row = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
-        return _row_to_job_summary(row) if row is not None else None
+            if row is None:
+                return None
+            q_pos = self._compute_queue_position(conn, job_id) if row["status"] == "queued" else None
+        return _row_to_job_summary(row, queue_position=q_pos)
 
     def cancel_job(self, job_id: str) -> ColabJobSummary | None:
         with self._lock:
