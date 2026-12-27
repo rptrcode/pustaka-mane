@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+from .schemas import AppSettings
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS books (
+    id TEXT PRIMARY KEY,
+    file_path TEXT NOT NULL UNIQUE,
+    source_type TEXT NOT NULL CHECK(source_type IN ('scanned', 'uploaded')),
+    file_hash TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    format TEXT NOT NULL,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    word_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'unread' CHECK(status IN ('unread', 'reading', 'finished')),
+    added_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_opened_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS reading_progress (
+    book_id TEXT PRIMARY KEY,
+    locator_type TEXT NOT NULL DEFAULT 'scroll',
+    locator_value TEXT NOT NULL DEFAULT '0',
+    progress_percent REAL NOT NULL DEFAULT 0.0,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_books_format ON books(format);
+CREATE INDEX IF NOT EXISTS idx_books_status ON books(status);
+CREATE INDEX IF NOT EXISTS idx_books_last_opened ON books(last_opened_at);
+"""
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Database:
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.init_db()
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def init_db(self) -> None:
+        with self.connect() as conn:
+            conn.executescript(SCHEMA_SQL)
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = 'ui'"
+            ).fetchone()
+            if row is None:
+                defaults = AppSettings().model_dump()
+                conn.execute(
+                    "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("ui", json.dumps(defaults), utc_now_iso()),
+                )
+
+    def get_settings(self) -> AppSettings:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = 'ui'"
+            ).fetchone()
+            if row is None:
+                return AppSettings()
+            return AppSettings.model_validate(json.loads(row["value_json"]))
+
+    def update_settings(self, settings: AppSettings) -> AppSettings:
+        payload = settings.model_dump()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES ('ui', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                (json.dumps(payload), utc_now_iso()),
+            )
+        return settings

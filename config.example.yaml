@@ -1,0 +1,34 @@
+# Pustaka Mane — Server Configuration Template
+# Copy this file to `config.yaml` and customize for your machine.
+# `config.yaml` is gitignored and never exposed for editing in the web UI.
+
+server:
+  host: "127.0.0.1"
+  port: 8765
+  # Allowed origins for Vite dev server (production serves frontend from the same origin)
+  cors_origins:
+    - "http://localhost:5173"
+    - "http://127.0.0.1:5173"
+
+paths:
+  # Read-only folders scanned for books, markdown docs, PDFs, and comics.
+  # Pustaka Mane never modifies files inside `library_dirs`.
+  library_dirs: []
+  # Managed inbox folder where files uploaded via the PWA are stored.
+  upload_dir: "./data/uploads"
+  # Directory for SQLite database and generated cover/page caches.
+  data_dir: "./data"
+
+auth:
+  # Keep disabled on trusted localhost/LAN/Tailscale; enable when exposed remotely.
+  enabled: false
+  # Generate a hash with: python -m backend.app.auth --hash-password
+  password_hash: ""
+  # Random secret used to sign session cookies (auto-generated in memory if empty when auth disabled).
+  session_secret: ""
+  session_ttl_days: 30
+
+scanner:
+  scan_on_startup: true
+  watch_filesystem: false
+  cover_max_width: 480

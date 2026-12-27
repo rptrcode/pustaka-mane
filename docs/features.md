@@ -1,0 +1,34 @@
+# Feature Catalog — Pustaka Mane
+
+## Status Definitions
+
+- **Done:** Implemented, verified with automated/manual checks, and documented.
+- **In progress:** Actively being built.
+- **Planned:** Committed in [docs/roadmap.md](roadmap.md) for an upcoming phase.
+- **Deferred:** Temporarily postponed (see [docs/ideas.md](ideas.md) for uncommitted ideas).
+
+---
+
+## Master Backlog
+
+| Feature area | Difficulty | Priority | Status | Feature slice | Current scope, status notes, or dependency |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Foundation | Low | P0 | Done | Server YAML config (`config.yaml` + `config.example.yaml`) & SQLite bootstrap | Phase 0 complete; `PUSTAKA_*` env overrides + `/api/health` capability check (`cbr_available`) |
+| Foundation | Low | P0 | Done | Persisted UI App Settings (`/api/settings` + Settings screen) | Phase 0 complete; reader themes, typography & library view synced across clients |
+| Foundation | Medium | P0 | Done | Optional single-user password auth & session cookie | Phase 0 complete; toggleable via `config.yaml` (`PBKDF2-HMAC-SHA256` + signed HttpOnly cookie) |
+| Foundation | Medium | P0 | Done | Installable React + TS + Vite PWA shell (`vite-plugin-pwa`) | Phase 0 complete; Workbox precaching + FastAPI static serving |
+| Ingestion | Medium | P0 | In progress | Dual-source library scanner (`watchdog` folder watch + PWA upload) | `.md`/`.txt` folder scan + PWA drag-and-drop upload shipped; `watchdog` live watch & ebook/comic formats in Phase 1 |
+| Ingestion | High | P0 | Planned | Multi-format metadata & cover extraction | Phase 1; EPUB, MOBI/AZW3, FB2, PDF (`PyMuPDF`), CBR/CBZ/CB7 (`ComicInfo.xml`, `metadata.opf`) |
+| Library | Medium | P0 | In progress | Library browsing, search, filters & Continue Reading | Search, status filter, grid/list view & progress bars shipped; format filters & Continue Reading shelf in Phase 1 |
+| Library | Medium | P1 | Planned | Shelves/Collections, Tags, Series grouping & Reading Status | Phase 1; Reading Status shipped; Shelves, Tags & Series grouping next |
+| Reader (Books) | High | P0 | Planned | Reflowable reader (`foliate-js`: EPUB, MOBI, AZW3, FB2) | Phase 2; paginated/scrolled, TOC, in-book search, CFI progress |
+| Reader (Docs) | Low | P0 | Done | Markdown (`.md`) & Plain Text (`.txt`) reader | Shipped early with Phase 0; `markdown-it` + `DOMPurify` + `highlight.js` + heading TOC + scroll progress sync |
+| Reader (UX) | Medium | P0 | Done | Shared reader themes & typography controls | Shipped with Markdown reader; Light/Sepia/Dark/OLED, Serif/Sans/Mono, font size, line height, width via `/api/settings` |
+| Reader (PDF) | High | P0 | Planned | PDF reader (`PDF.js`) | Phase 3; byte-range streaming, text layer, outline, zoom/fit modes |
+| Reader (Comics) | High | P0 | Planned | Server-streamed comic reader (`CBR`, `CBZ`, `CB7`) | Phase 3; on-demand page streaming, single/double/webtoon, LTR/RTL manga, prefetch |
+| Offline & Sync | High | P0 | Planned | Explicit "Download for Offline" + auto-cache active book (`OPFS`/`IndexedDB`) | Phase 4; includes comic page caching & storage manager UI |
+| Offline & Sync | Medium | P0 | Planned | Offline progress & annotation sync queue | Phase 4; `IndexedDB` mutation queue with reconnect flush |
+| Annotations | Medium | P1 | Planned | Bookmarks, highlights & notes across formats | Phase 5; synced per book with color tags and notes editor |
+| Annotations | Low | P1 | Planned | Highlights & notes export to Markdown | Phase 5; `/api/books/{id}/highlights/export.md` + UI download/copy |
+| Stats | Medium | P1 | Planned | Reading statistics & session tracking | Phase 5; reading time, streaks, finished books dashboard |
+| Deployment | Low | P1 | Planned | Native Linux `systemd --user` unit & deployment docs | Phase 5; single-service self-hosting setup |

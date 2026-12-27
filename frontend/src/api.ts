@@ -1,0 +1,101 @@
+import type {
+  AppSettings,
+  AuthStatusResponse,
+  BookSummary,
+  HealthResponse,
+  ReadingProgressResponse,
+  ReadingProgressUpdate,
+  ScanResult,
+} from "./types";
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: "include",
+    ...init,
+  });
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    try {
+      const data = (await res.json()) as { detail?: string };
+      if (data.detail) message = data.detail;
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new Error(message);
+  }
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  getHealth: () => request<HealthResponse>("/api/health"),
+
+  getAuthStatus: () => request<AuthStatusResponse>("/api/auth/status"),
+
+  login: (password: string) =>
+    request<AuthStatusResponse>("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    }),
+
+  logout: () =>
+    request<AuthStatusResponse>("/api/auth/logout", {
+      method: "POST",
+    }),
+
+  getSettings: () => request<AppSettings>("/api/settings"),
+
+  updateSettings: (settings: AppSettings) =>
+    request<AppSettings>("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(settings),
+    }),
+
+  listBooks: (params?: { q?: string; status?: string }) => {
+    const search = new URLSearchParams();
+    if (params?.q) search.set("q", params.q);
+    if (params?.status) search.set("status", params.status);
+    const qs = search.toString();
+    return request<BookSummary[]>(`/api/books${qs ? `?${qs}` : ""}`);
+  },
+
+  getBook: (id: string) => request<BookSummary>(`/api/books/${id}`),
+
+  getBookText: async (id: string): Promise<string> => {
+    const res = await fetch(`/api/books/${id}/file`, { credentials: "include" });
+    if (!res.ok) {
+      throw new Error(`Failed to load document (${res.status})`);
+    }
+    return res.text();
+  },
+
+  uploadBook: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<BookSummary>("/api/books/upload", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  deleteBook: (id: string) =>
+    request<void>(`/api/books/${id}`, {
+      method: "DELETE",
+    }),
+
+  scanLibrary: () =>
+    request<ScanResult>("/api/library/scan", {
+      method: "POST",
+    }),
+
+  updateProgress: (id: string, payload: ReadingProgressUpdate) =>
+    request<ReadingProgressResponse>(`/api/books/${id}/progress`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+};

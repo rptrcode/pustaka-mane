@@ -1,0 +1,230 @@
+import { useRef, useState, type DragEvent } from "react";
+import type { AppSettings, BookSummary, ReadingStatus } from "../types";
+
+interface LibraryViewProps {
+  books: BookSummary[];
+  settings: AppSettings;
+  loading: boolean;
+  notice: string | null;
+  error: string | null;
+  searchQuery: string;
+  statusFilter: ReadingStatus | "";
+  onSearchChange: (q: string) => void;
+  onStatusFilterChange: (status: ReadingStatus | "") => void;
+  onToggleView: () => void;
+  onOpenBook: (book: BookSummary) => void;
+  onUploadFiles: (files: FileList | File[]) => Promise<void>;
+  onScan: () => Promise<void>;
+  onDeleteBook: (book: BookSummary) => Promise<void>;
+}
+
+const STATUS_OPTIONS: { value: ReadingStatus | ""; label: string }[] = [
+  { value: "", label: "All" },
+  { value: "unread", label: "Unread" },
+  { value: "reading", label: "Reading" },
+  { value: "finished", label: "Finished" },
+];
+
+export function LibraryView({
+  books,
+  settings,
+  loading,
+  notice,
+  error,
+  searchQuery,
+  statusFilter,
+  onSearchChange,
+  onStatusFilterChange,
+  onToggleView,
+  onOpenBook,
+  onUploadFiles,
+  onScan,
+  onDeleteBook,
+}: LibraryViewProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function handleFiles(files: FileList | File[]) {
+    if (!files.length) return;
+    setBusy(true);
+    try {
+      await onUploadFiles(files);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleScan() {
+    setBusy(true);
+    try {
+      await onScan();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDragging(false);
+    if (e.dataTransfer.files?.length) {
+      void handleFiles(e.dataTransfer.files);
+    }
+  }
+
+  return (
+    <main className="main-container">
+      {notice && <div className="banner">{notice}</div>}
+      {error && <div className="banner error">{error}</div>}
+
+      <div className="toolbar">
+        <input
+          type="search"
+          className="search-input"
+          placeholder="Search titles, authors, descriptions..."
+          value={searchQuery}
+          onChange={(e) => onSearchChange(e.target.value)}
+        />
+
+        <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+          {STATUS_OPTIONS.map((opt) => (
+            <button
+              key={opt.value || "all"}
+              type="button"
+              className={`btn ${statusFilter === opt.value ? "btn-active" : ""}`}
+              onClick={() => onStatusFilterChange(opt.value)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <button type="button" className="btn" onClick={onToggleView}>
+          {settings.library_view === "grid" ? "List view" : "Grid view"}
+        </button>
+
+        <button type="button" className="btn" onClick={handleScan} disabled={busy}>
+          Rescan
+        </button>
+
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={busy}
+        >
+          Upload .md
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".md,.markdown,.mdown,.txt,text/markdown,text/plain"
+          multiple
+          hidden
+          onChange={(e) => {
+            if (e.target.files) {
+              void handleFiles(e.target.files);
+              e.target.value = "";
+            }
+          }}
+        />
+      </div>
+
+      <div
+        className={`dropzone ${dragging ? "dragging" : ""}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={handleDrop}
+      >
+        <span style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>
+          Drag & drop <strong>.md</strong> or <strong>.txt</strong> files here to add them to your
+          library, or configure local folders in <code>config.yaml</code>.
+        </span>
+      </div>
+
+      {loading ? (
+        <div className="empty-state">Loading library...</div>
+      ) : books.length === 0 ? (
+        <div className="empty-state">
+          <p style={{ fontSize: "1.05rem", marginBottom: "0.4rem" }}>No documents found yet.</p>
+          <p style={{ fontSize: "0.9rem", margin: 0 }}>
+            Upload a Markdown file above or point <code>paths.library_dirs</code> in{" "}
+            <code>config.yaml</code> to your notes/books folder and click <strong>Rescan</strong>.
+          </p>
+        </div>
+      ) : (
+        <div className={settings.library_view === "grid" ? "book-grid" : "book-list"}>
+          {books.map((book) => (
+            <article
+              key={book.id}
+              className="book-card"
+              onClick={() => onOpenBook(book)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onOpenBook(book);
+                }
+              }}
+            >
+              <div>
+                <div className="book-card-header">
+                  <h2 className="book-title">{book.title}</h2>
+                  <span className="badge">{book.format}</span>
+                </div>
+                {book.author && <p className="book-author">{book.author}</p>}
+                {book.description && <p className="book-desc">{book.description}</p>}
+              </div>
+
+              <div>
+                <div className="book-meta" style={{ marginBottom: "0.4rem" }}>
+                  <span>
+                    {book.word_count.toLocaleString()} words · ~{book.estimated_read_minutes} min
+                  </span>
+                  <span>
+                    {book.status === "finished"
+                      ? "Finished"
+                      : `${Math.round(book.progress_percent)}%`}
+                  </span>
+                </div>
+                <div className="progress-track">
+                  <div
+                    className="progress-fill"
+                    style={{ width: `${Math.min(100, Math.max(0, book.progress_percent))}%` }}
+                  />
+                </div>
+                <div
+                  className="book-meta"
+                  style={{ marginTop: "0.55rem", justifyContent: "space-between" }}
+                >
+                  <span>{book.source_type === "uploaded" ? "Uploaded" : "Library folder"}</span>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    style={{ padding: "0.2rem 0.5rem", fontSize: "0.78rem" }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const promptText =
+                        book.source_type === "uploaded"
+                          ? `Delete uploaded file "${book.title}"?`
+                          : `Remove "${book.title}" from the library index? (Original file on disk will NOT be deleted.)`;
+                      if (window.confirm(promptText)) {
+                        void onDeleteBook(book);
+                      }
+                    }}
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </main>
+  );
+}
