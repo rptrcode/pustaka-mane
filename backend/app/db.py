@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS processing_jobs (
     status TEXT NOT NULL DEFAULT 'queued'
         CHECK(status IN ('queued','provisioning','uploading','running','downloading','completed','failed','cancelled')),
     gpu_requested TEXT NOT NULL DEFAULT 'L4',
+    allow_t4_fallback INTEGER NOT NULL DEFAULT 0,
     gpu_used TEXT,
     progress_percent REAL NOT NULL DEFAULT 0.0,
     stage_message TEXT NOT NULL DEFAULT '',

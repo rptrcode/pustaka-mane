@@ -7,6 +7,7 @@ export type ComicDirection = "ltr" | "rtl";
 export type ComicFit = "fit-height" | "fit-width" | "original";
 export type ReadingStatus = "unread" | "reading" | "finished";
 export type ColabJobType = "comic_colorize";
+export type ColabGpuMode = "l4_only" | "l4_t4" | "t4_only";
 export type ColabJobStatus =
   | "queued"
   | "provisioning"
@@ -130,6 +131,7 @@ export interface ColabJobSummary {
   job_type: ColabJobType;
   status: ColabJobStatus;
   gpu_requested: string;
+  allow_t4_fallback: boolean;
   gpu_used: string | null;
   progress_percent: number;
   stage_message: string;

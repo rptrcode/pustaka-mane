@@ -16,6 +16,7 @@ from ..schemas import (
     ColabJobSummary,
     ColabJobsListResponse,
     ColabJobType,
+    ColabRetryJobRequest,
 )
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"], dependencies=[Depends(require_auth)])
@@ -69,6 +70,7 @@ async def upload_and_process_colab(
     file: UploadFile = File(...),
     job_type: ColabJobType = Form(default="comic_colorize"),
     gpu: str | None = Form(default=None),
+    allow_t4_fallback: bool | None = Form(default=None),
 ) -> ColabJobSummary:
     _ensure_colab_ready(request)
     if not file.filename:
@@ -107,6 +109,7 @@ async def upload_and_process_colab(
         book_id=book_id,
         job_type=job_type,
         gpu=gpu,
+        allow_t4_fallback=allow_t4_fallback,
     )
 
 
@@ -147,7 +150,31 @@ def process_existing_book_colab(
         book_id=book_id,
         job_type=req.job_type,
         gpu=req.gpu,
+        allow_t4_fallback=req.allow_t4_fallback,
     )
+
+
+@router.post("/{job_id}/retry", response_model=ColabJobSummary)
+def retry_job(
+    job_id: str,
+    request: Request,
+    payload: ColabRetryJobRequest | None = None,
+) -> ColabJobSummary:
+    _ensure_colab_ready(request)
+    req = payload or ColabRetryJobRequest()
+    try:
+        job = request.app.state.job_manager.retry_job(
+            job_id,
+            gpu=req.gpu,
+            allow_t4_fallback=req.allow_t4_fallback,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    return job
 
 
 @router.post("/{job_id}/cancel", response_model=ColabJobSummary)

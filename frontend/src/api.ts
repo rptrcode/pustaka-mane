@@ -118,22 +118,39 @@ export const api = {
 
   getJob: (jobId: string) => request<ColabJobSummary>(`/api/jobs/${jobId}`),
 
-  uploadForColab: (file: File, gpu?: string) => {
+  uploadForColab: (file: File, opts?: { gpu?: string; allow_t4_fallback?: boolean }) => {
     const form = new FormData();
     form.append("file", file);
     form.append("job_type", "comic_colorize");
-    if (gpu) form.append("gpu", gpu);
+    if (opts?.gpu) form.append("gpu", opts.gpu);
+    if (opts?.allow_t4_fallback !== undefined) {
+      form.append("allow_t4_fallback", String(opts.allow_t4_fallback));
+    }
     return request<ColabJobSummary>("/api/jobs/colab/upload", {
       method: "POST",
       body: form,
     });
   },
 
-  startColabBookJob: (bookId: string, gpu?: string) =>
+  startColabBookJob: (bookId: string, opts?: { gpu?: string; allow_t4_fallback?: boolean }) =>
     request<ColabJobSummary>(`/api/jobs/colab/books/${bookId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ job_type: "comic_colorize", gpu }),
+      body: JSON.stringify({
+        job_type: "comic_colorize",
+        gpu: opts?.gpu,
+        allow_t4_fallback: opts?.allow_t4_fallback,
+      }),
+    }),
+
+  retryJob: (jobId: string, opts?: { gpu?: string; allow_t4_fallback?: boolean }) =>
+    request<ColabJobSummary>(`/api/jobs/${jobId}/retry`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        gpu: opts?.gpu,
+        allow_t4_fallback: opts?.allow_t4_fallback,
+      }),
     }),
 
   cancelJob: (jobId: string) =>

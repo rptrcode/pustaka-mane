@@ -11,6 +11,7 @@ from PIL import Image
 
 from backend.app.colab_runner import ColabComicRunner
 from backend.app.config import AppConfig, ColabConfig, PathsConfig, ScannerConfig
+from backend.app.job_manager import append_console_line
 from backend.app.main import create_app
 
 
@@ -180,3 +181,84 @@ def test_colab_existing_library_book_and_l4_only_failure(tmp_path: Path) -> None
         assert all("T4" not in c for c in calls)
         assert client.get("/api/jobs").json()["unread_count"] == 1
         assert sample_cbz.is_file()
+
+
+def test_default_five_retries_and_inplace_console_collapse() -> None:
+    assert ColabConfig().provision_retries == 5
+
+    lines: list[str] = []
+    append_console_line(lines, "PUSTAKA_STAGE Processing 10 pages...")
+    append_console_line(lines, "PUSTAKA_PROGRESS 1 10 1")
+    append_console_line(lines, "PUSTAKA_PROGRESS 2 10 1")
+    append_console_line(lines, "PUSTAKA_PROGRESS 3 10 2")
+    append_console_line(lines, "[12:00:00] [colab hb] colorize | elapsed=30s")
+    append_console_line(lines, "[12:00:30] [colab hb] colorize | elapsed=1m00s")
+
+    assert lines == [
+        "[stage] Processing 10 pages...",
+        "[progress] Page 3/10 (2 color kept)",
+        "[12:00:30] [colab hb] colorize | elapsed=1m00s",
+    ]
+
+
+def test_retry_failed_l4_job_on_t4_and_l4_to_t4_fallback(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+    cbz_bytes = _make_sample_cbz_bytes()
+
+    def l4_fails_t4_succeeds(
+        cmd: list[str], input_text: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        sub = cmd[1]
+        if sub == "new":
+            if "L4" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "L4 unavailable")
+            return subprocess.CompletedProcess(cmd, 0, "T4 ready", "")
+        if sub == "exec":
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                "PUSTAKA_PROGRESS 1 2 0\nPUSTAKA_PROGRESS 2 2 1\n",
+                "",
+            )
+        if sub == "download":
+            Path(cmd[-1]).write_bytes(cbz_bytes)
+            return subprocess.CompletedProcess(cmd, 0, "downloaded", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, lib_dir = _make_colab_client(tmp_path, l4_fails_t4_succeeds, allow_t4_fallback=False)
+    sample_cbz = lib_dir / "Akira 01.cbz"
+    sample_cbz.write_bytes(cbz_bytes)
+
+    with client:
+        client.post("/api/library/scan")
+        comic = client.get("/api/books").json()[0]
+
+        # 1. Start L4-only -> fails
+        j1 = client.post(
+            f"/api/jobs/colab/books/{comic['id']}",
+            json={"gpu": "L4", "allow_t4_fallback": False},
+        ).json()
+        failed = _wait_for_terminal_job(client, j1["id"])
+        assert failed["status"] == "failed"
+
+        # 2. Retry directly on T4 -> succeeds
+        retry_res = client.post(
+            f"/api/jobs/{j1['id']}/retry",
+            json={"gpu": "T4", "allow_t4_fallback": False},
+        )
+        assert retry_res.status_code == 200
+        done = _wait_for_terminal_job(client, j1["id"])
+        assert done["status"] == "completed"
+        assert done["gpu_used"] == "T4"
+        assert "[progress] Page 2/2 (1 color kept)" in done["log_tail"]
+        assert "[progress] Page 1/2" not in done["log_tail"]
+
+        # 3. New job with L4 -> T4 fallback succeeds automatically on T4
+        j2 = client.post(
+            f"/api/jobs/colab/books/{comic['id']}",
+            json={"gpu": "L4", "allow_t4_fallback": True},
+        ).json()
+        done2 = _wait_for_terminal_job(client, j2["id"])
+        assert done2["status"] == "completed"
+        assert done2["gpu_used"] == "T4"

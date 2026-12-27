@@ -230,6 +230,7 @@ class ColabComicRunner:
         input_path: Path,
         output_path: Path,
         gpu: str | None = None,
+        allow_t4_fallback: bool | None = None,
         on_status: Callable[[str, str, float | None], None] | None = None,
         on_progress: Callable[[int, int, int], None] | None = None,
         on_log: Callable[[str], None] | None = None,
@@ -250,9 +251,10 @@ class ColabComicRunner:
         if not worker_script.is_file():
             raise ColabRunnerError(f"Colab worker script not found: {worker_script}")
 
+        eff_t4_fallback = cfg.allow_t4_fallback if allow_t4_fallback is None else bool(allow_t4_fallback)
         candidates = parse_gpu_candidates(
             gpu or cfg.default_gpu,
-            allow_t4_fallback=cfg.allow_t4_fallback,
+            allow_t4_fallback=eff_t4_fallback,
         )
         session_name = f"{cfg.session_prefix}-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
         ext = input_path.suffix.lower() or ".cbz"

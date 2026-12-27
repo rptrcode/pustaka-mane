@@ -1,17 +1,25 @@
-import { useRef, useState } from "react";
-import type { ColabJobSummary } from "../types";
+import { useEffect, useRef, useState } from "react";
+import type { ColabGpuMode, ColabJobSummary } from "../types";
 
 interface JobsDrawerProps {
   jobs: ColabJobSummary[];
   colabAvailable: boolean;
-  defaultGpu: string;
+  gpuMode: ColabGpuMode;
+  onGpuModeChange: (mode: ColabGpuMode) => void;
   onClose: () => void;
   onUploadForColab: (files: FileList | File[]) => Promise<void>;
   onCancelJob: (jobId: string) => Promise<void>;
+  onRetryJob: (jobId: string, mode: ColabGpuMode) => Promise<void>;
   onOpenBookById: (bookId: string) => Promise<void>;
 }
 
 const ACTIVE_STATUSES = new Set(["queued", "provisioning", "uploading", "running", "downloading"]);
+
+const GPU_MODE_OPTIONS: { value: ColabGpuMode; label: string; desc: string }[] = [
+  { value: "l4_only", label: "L4 only", desc: "Keep at L4 (5 retries)" },
+  { value: "l4_t4", label: "L4 → T4", desc: "Try L4, fallback to T4" },
+  { value: "t4_only", label: "T4 direct", desc: "Use T4 directly" },
+];
 
 function formatJobTime(iso: string): string {
   try {
@@ -21,17 +29,40 @@ function formatJobTime(iso: string): string {
   }
 }
 
+function gpuBadgeLabel(job: ColabJobSummary): string {
+  if (job.gpu_used) return `${job.gpu_used} GPU`;
+  if (job.allow_t4_fallback && job.gpu_requested === "L4") return "L4 → T4";
+  return `${job.gpu_requested} only`;
+}
+
+function InPlaceConsole({ text }: { text: string }) {
+  const preRef = useRef<HTMLPreElement | null>(null);
+  useEffect(() => {
+    if (preRef.current) {
+      preRef.current.scrollTop = preRef.current.scrollHeight;
+    }
+  }, [text]);
+
+  return (
+    <pre ref={preRef} className="job-console">
+      {text}
+    </pre>
+  );
+}
+
 export function JobsDrawer({
   jobs,
   colabAvailable,
-  defaultGpu,
+  gpuMode,
+  onGpuModeChange,
   onClose,
   onUploadForColab,
   onCancelJob,
+  onRetryJob,
   onOpenBookById,
 }: JobsDrawerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
+  const [consoleOverrides, setConsoleOverrides] = useState<Record<string, boolean>>({});
   const [uploading, setUploading] = useState(false);
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | "unsupported">(
     typeof window !== "undefined" && "Notification" in window
@@ -55,6 +86,9 @@ export function JobsDrawer({
     }
   }
 
+  const activeModeLabel =
+    GPU_MODE_OPTIONS.find((m) => m.value === gpuMode)?.label ?? "L4 only";
+
   return (
     <div className="jobs-drawer-backdrop" onClick={onClose}>
       <aside
@@ -67,7 +101,7 @@ export function JobsDrawer({
             <strong>Colab GPU Processing</strong>
             <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>
               {colabAvailable
-                ? `Connected via host colab CLI · Default GPU: ${defaultGpu}`
+                ? "Host colab CLI connected · 5 provision retries"
                 : "Colab CLI unavailable on host"}
             </div>
           </div>
@@ -77,13 +111,40 @@ export function JobsDrawer({
         </div>
 
         <div className="jobs-drawer-actions">
+          <div style={{ width: "100%" }}>
+            <div
+              style={{
+                fontSize: "0.78rem",
+                fontWeight: 600,
+                color: "var(--text-muted)",
+                marginBottom: "0.35rem",
+              }}
+            >
+              GPU Policy for New Jobs
+            </div>
+            <div className="segmented">
+              {GPU_MODE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`btn ${gpuMode === opt.value ? "btn-active" : ""}`}
+                  style={{ padding: "0.32rem 0.5rem", fontSize: "0.8rem" }}
+                  title={opt.desc}
+                  onClick={() => onGpuModeChange(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <button
             type="button"
             className="btn btn-primary"
             disabled={!colabAvailable || uploading}
             onClick={() => fileInputRef.current?.click()}
           >
-            {uploading ? "Uploading…" : `Upload Comic → Colab ${defaultGpu}`}
+            {uploading ? "Uploading…" : `Upload Comic (${activeModeLabel})`}
           </button>
           <input
             ref={fileInputRef}
@@ -116,21 +177,26 @@ export function JobsDrawer({
               <p style={{ margin: "0 0 0.4rem" }}>No Colab jobs yet.</p>
               <p style={{ margin: 0, fontSize: "0.85rem" }}>
                 Upload a comic above or click <strong>Colorize</strong> on any comic in your
-                library to colorize B&amp;W pages on Colab {defaultGpu} while keeping existing color
-                pages untouched.
+                library to colorize B&amp;W pages while keeping existing color pages untouched.
               </p>
             </div>
           ) : (
             jobs.map((job) => {
               const isActive = ACTIVE_STATUSES.has(job.status);
-              const showLog = Boolean(expandedLogs[job.id]);
+              const canRetry = job.status === "failed" || job.status === "cancelled";
+              const defaultShowConsole = isActive || job.status === "failed";
+              const showConsole =
+                consoleOverrides[job.id] !== undefined
+                  ? consoleOverrides[job.id]
+                  : defaultShowConsole;
+
               return (
                 <div key={job.id} className={`job-card job-status-${job.status}`}>
                   <div className="job-card-top">
                     <div style={{ minWidth: 0 }}>
                       <div className="job-title">{job.source_title}</div>
                       <div className="job-subtitle">
-                        {job.gpu_used || job.gpu_requested} GPU · {formatJobTime(job.created_at)}
+                        {gpuBadgeLabel(job)} · {formatJobTime(job.created_at)}
                       </div>
                     </div>
                     <span className={`job-pill job-pill-${job.status}`}>{job.status}</span>
@@ -161,9 +227,9 @@ export function JobsDrawer({
                     </div>
                   )}
 
-                  {job.error_message && (
-                    <div className="job-error">{job.error_message}</div>
-                  )}
+                  {job.error_message && <div className="job-error">{job.error_message}</div>}
+
+                  {showConsole && job.log_tail && <InPlaceConsole text={job.log_tail} />}
 
                   <div className="job-actions">
                     {isActive && (
@@ -175,6 +241,35 @@ export function JobsDrawer({
                       >
                         Cancel
                       </button>
+                    )}
+
+                    {canRetry && colabAvailable && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
+                          onClick={() => void onRetryJob(job.id, "l4_only")}
+                        >
+                          Retry L4
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
+                          onClick={() => void onRetryJob(job.id, "l4_t4")}
+                        >
+                          Retry L4 → T4
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
+                          onClick={() => void onRetryJob(job.id, "t4_only")}
+                        >
+                          Try T4
+                        </button>
+                      </>
                     )}
 
                     {job.status === "completed" && job.output_book_id && (
@@ -197,17 +292,16 @@ export function JobsDrawer({
                         className="btn"
                         style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
                         onClick={() =>
-                          setExpandedLogs((prev) => ({ ...prev, [job.id]: !prev[job.id] }))
+                          setConsoleOverrides((prev) => ({
+                            ...prev,
+                            [job.id]: !showConsole,
+                          }))
                         }
                       >
-                        {showLog ? "Hide Log" : "Log"}
+                        {showConsole ? "Hide Console" : "Console"}
                       </button>
                     )}
                   </div>
-
-                  {showLog && job.log_tail && (
-                    <pre className="job-log-tail">{job.log_tail}</pre>
-                  )}
                 </div>
               );
             })

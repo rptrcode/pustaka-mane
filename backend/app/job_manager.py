@@ -20,6 +20,40 @@ _LOG = logging.getLogger(__name__)
 SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._ -]+")
 ACTIVE_STATUSES = ("queued", "provisioning", "uploading", "running", "downloading")
 TERMINAL_STATUSES = ("completed", "failed", "cancelled")
+_PROGRESS_LINE_RE = re.compile(r"^PUSTAKA_PROGRESS\s+(\d+)\s+(\d+)\s+(\d+)$")
+_PCT_PROGRESS_RE = re.compile(r"\b\d{1,3}(?:\.\d+)?%")
+
+
+def _transient_line_kind(line: str) -> str | None:
+    if line.startswith("[progress] "):
+        return "progress"
+    if "[colab hb]" in line:
+        return "heartbeat"
+    if _PCT_PROGRESS_RE.search(line) and (
+        "|" in line or "/s" in line or "upload" in line.lower() or "download" in line.lower()
+    ):
+        return "transfer_pct"
+    return None
+
+
+def append_console_line(log_lines: list[str], raw_line: str, max_lines: int = 80) -> None:
+    """Append a console line, updating consecutive transient progress lines in-place."""
+    line = raw_line.strip()
+    if not line:
+        return
+    if m := _PROGRESS_LINE_RE.match(line):
+        done, total, skipped = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        line = f"[progress] Page {done}/{total}" + (f" ({skipped} color kept)" if skipped > 0 else "")
+    elif line.startswith("PUSTAKA_STAGE "):
+        line = f"[stage] {line[len('PUSTAKA_STAGE '):]}"
+
+    kind = _transient_line_kind(line)
+    if kind is not None and log_lines and _transient_line_kind(log_lines[-1]) == kind:
+        log_lines[-1] = line
+    else:
+        log_lines.append(line)
+        if len(log_lines) > max_lines:
+            del log_lines[: len(log_lines) - max_lines]
 
 
 def _row_to_job_summary(row: sqlite3.Row) -> ColabJobSummary:
@@ -31,6 +65,7 @@ def _row_to_job_summary(row: sqlite3.Row) -> ColabJobSummary:
         job_type=row["job_type"],
         status=row["status"],
         gpu_requested=str(row["gpu_requested"]),
+        allow_t4_fallback=bool(row["allow_t4_fallback"]),
         gpu_used=row["gpu_used"],
         progress_percent=float(row["progress_percent"] or 0.0),
         stage_message=str(row["stage_message"] or ""),
@@ -117,19 +152,28 @@ class ColabJobManager:
         book_id: str | None = None,
         job_type: ColabJobType = "comic_colorize",
         gpu: str | None = None,
+        allow_t4_fallback: bool | None = None,
     ) -> ColabJobSummary:
         job_id = str(uuid.uuid4())
         now = utc_now_iso()
         gpu_req = (gpu or self._config.colab.default_gpu or "L4").strip().upper()
+        eff_fallback = (
+            self._config.colab.allow_t4_fallback
+            if allow_t4_fallback is None
+            else bool(allow_t4_fallback)
+        )
+        if gpu_req == "T4":
+            eff_fallback = False
+        gpu_label = f"{gpu_req} (T4 fallback)" if eff_fallback else gpu_req
 
         with self._db.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO processing_jobs (
                     id, book_id, source_title, source_filename, source_path,
-                    job_type, status, gpu_requested, progress_percent,
+                    job_type, status, gpu_requested, allow_t4_fallback, progress_percent,
                     stage_message, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0.0, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, 0.0, ?, ?)
                 """,
                 (
                     job_id,
@@ -139,7 +183,8 @@ class ColabJobManager:
                     str(source_path),
                     job_type,
                     gpu_req,
-                    f"Queued for Colab {gpu_req} GPU",
+                    1 if eff_fallback else 0,
+                    f"Queued for Colab {gpu_label} GPU",
                     now,
                 ),
             )
@@ -148,6 +193,67 @@ class ColabJobManager:
         assert row is not None
         self._queue.put(job_id)
         return _row_to_job_summary(row)
+
+    def retry_job(
+        self,
+        job_id: str,
+        *,
+        gpu: str | None = None,
+        allow_t4_fallback: bool | None = None,
+    ) -> ColabJobSummary | None:
+        with self._db.connect() as conn:
+            row = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            return None
+        if row["status"] in ACTIVE_STATUSES:
+            raise ValueError("Cannot retry a job that is still active")
+
+        source_path = Path(str(row["source_path"]))
+        if not source_path.is_file():
+            raise FileNotFoundError(f"Source file no longer exists: {source_path.name}")
+
+        next_gpu = (gpu or str(row["gpu_requested"]) or self._config.colab.default_gpu).strip().upper()
+        next_fallback = (
+            bool(row["allow_t4_fallback"]) if allow_t4_fallback is None else bool(allow_t4_fallback)
+        )
+        if next_gpu == "T4":
+            next_fallback = False
+        gpu_label = f"{next_gpu} (T4 fallback)" if next_fallback else next_gpu
+
+        with self._db.connect() as conn:
+            conn.execute(
+                """
+                UPDATE processing_jobs
+                SET status = 'queued',
+                    gpu_requested = ?,
+                    allow_t4_fallback = ?,
+                    gpu_used = NULL,
+                    progress_percent = 0.0,
+                    stage_message = ?,
+                    total_pages = 0,
+                    processed_pages = 0,
+                    skipped_color_pages = 0,
+                    output_book_id = NULL,
+                    output_title = NULL,
+                    error_message = NULL,
+                    log_tail = '',
+                    started_at = NULL,
+                    finished_at = NULL,
+                    seen_at = NULL
+                WHERE id = ?
+                """,
+                (
+                    next_gpu,
+                    1 if next_fallback else 0,
+                    f"Retrying on Colab {gpu_label} GPU...",
+                    job_id,
+                ),
+            )
+            updated = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+
+        assert updated is not None
+        self._queue.put(job_id)
+        return _row_to_job_summary(updated)
 
     def list_jobs(self, limit: int = 30) -> tuple[list[ColabJobSummary], int, int]:
         with self._db.connect() as conn:
@@ -252,9 +358,7 @@ class ColabJobManager:
         log_lines: list[str] = []
 
         def _append_log(line: str) -> None:
-            log_lines.append(line)
-            if len(log_lines) > 80:
-                del log_lines[: len(log_lines) - 80]
+            append_console_line(log_lines, line)
             self._update_job(job_id, log_tail="\n".join(log_lines))
 
         def _on_status(status_val: str, stage: str, pct: float | None) -> None:
@@ -302,6 +406,7 @@ class ColabJobManager:
                 input_path=source_path,
                 output_path=out_path,
                 gpu=str(row["gpu_requested"]),
+                allow_t4_fallback=bool(row["allow_t4_fallback"]),
                 on_status=_on_status,
                 on_progress=_on_progress,
                 on_log=_append_log,

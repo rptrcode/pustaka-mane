@@ -1050,15 +1050,17 @@ select {
   margin-top: 0.6rem;
 }
 
-.job-log-tail {
-  margin: 0.6rem 0 0;
-  padding: 0.6rem;
-  background: var(--surface);
-  border: 1px solid var(--border);
+.job-console {
+  margin: 0.55rem 0 0;
+  padding: 0.6rem 0.7rem;
+  background: #0f172a;
+  color: #e2e8f0;
+  border: 1px solid #334155;
   border-radius: 6px;
-  font-size: 0.74rem;
-  line-height: 1.4;
-  max-height: 180px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.73rem;
+  line-height: 1.45;
+  max-height: 170px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;

@@ -47,7 +47,7 @@ class ColabConfig(BaseModel):
     cli_binary: str = "colab"
     default_gpu: str = "L4"
     allow_t4_fallback: bool = False
-    provision_retries: int = 3
+    provision_retries: int = 5
     provision_retry_wait_sec: int = 60
     upload_retries: int = 3
     upload_retry_wait_sec: int = 10

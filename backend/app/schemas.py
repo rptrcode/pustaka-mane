@@ -137,6 +137,12 @@ class ScanResult(BaseModel):
 class ColabBookJobRequest(BaseModel):
     job_type: ColabJobType = "comic_colorize"
     gpu: str | None = None
+    allow_t4_fallback: bool | None = None
+
+
+class ColabRetryJobRequest(BaseModel):
+    gpu: str | None = None
+    allow_t4_fallback: bool | None = None
 
 
 class ColabJobSummary(BaseModel):
@@ -147,6 +153,7 @@ class ColabJobSummary(BaseModel):
     job_type: ColabJobType
     status: ColabJobStatus
     gpu_requested: str
+    allow_t4_fallback: bool = False
     gpu_used: str | None = None
     progress_percent: float = 0.0
     stage_message: str = ""

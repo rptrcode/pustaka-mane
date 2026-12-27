@@ -12,6 +12,7 @@ import type {
   AppSettings,
   AuthStatusResponse,
   BookSummary,
+  ColabGpuMode,
   ColabJobSummary,
   HealthResponse,
   ReadingStatus,
@@ -55,6 +56,7 @@ export function App() {
   const [activeJobCount, setActiveJobCount] = useState(0);
   const [unreadJobCount, setUnreadJobCount] = useState(0);
   const [showJobsDrawer, setShowJobsDrawer] = useState(false);
+  const [colabGpuMode, setColabGpuMode] = useState<ColabGpuMode>("l4_only");
   const [toast, setToast] = useState<{
     message: string;
     kind: "info" | "success" | "error";
@@ -327,13 +329,26 @@ export function App() {
     }
   }
 
+  function gpuModeToOpts(mode: ColabGpuMode): { gpu: string; allow_t4_fallback: boolean } {
+    if (mode === "t4_only") return { gpu: "T4", allow_t4_fallback: false };
+    if (mode === "l4_t4") return { gpu: "L4", allow_t4_fallback: true };
+    return { gpu: "L4", allow_t4_fallback: false };
+  }
+
+  function gpuModeLabel(mode: ColabGpuMode): string {
+    if (mode === "t4_only") return "T4";
+    if (mode === "l4_t4") return "L4 → T4";
+    return "L4";
+  }
+
   async function handleUploadForColab(files: FileList | File[]) {
     setError(null);
     setNotice(null);
+    const opts = gpuModeToOpts(colabGpuMode);
     let queued = 0;
     for (const file of Array.from(files)) {
       try {
-        await api.uploadForColab(file);
+        await api.uploadForColab(file, opts);
         queued += 1;
       } catch (err) {
         setError(err instanceof Error ? err.message : `Failed to queue ${file.name} for Colab`);
@@ -341,7 +356,7 @@ export function App() {
     }
     if (queued > 0) {
       showToast(
-        `Queued ${queued} comic${queued === 1 ? "" : "s"} for Colab ${health?.capabilities.colab_default_gpu ?? "L4"} colorization.`,
+        `Queued ${queued} comic${queued === 1 ? "" : "s"} for Colab ${gpuModeLabel(colabGpuMode)} colorization.`,
         "info",
       );
       setShowJobsDrawer(true);
@@ -352,9 +367,9 @@ export function App() {
   async function handleColorizeBook(book: BookSummary) {
     setError(null);
     try {
-      await api.startColabBookJob(book.id);
+      await api.startColabBookJob(book.id, gpuModeToOpts(colabGpuMode));
       showToast(
-        `Queued "${book.title}" for Colab ${health?.capabilities.colab_default_gpu ?? "L4"} colorization.`,
+        `Queued "${book.title}" for Colab ${gpuModeLabel(colabGpuMode)} colorization.`,
         "info",
       );
       setShowJobsDrawer(true);
@@ -363,6 +378,16 @@ export function App() {
       const msg = err instanceof Error ? err.message : "Failed to start Colab job";
       setError(msg);
       showToast(msg, "error");
+    }
+  }
+
+  async function handleRetryJob(jobId: string, mode: ColabGpuMode) {
+    try {
+      await api.retryJob(jobId, gpuModeToOpts(mode));
+      showToast(`Retrying job on Colab ${gpuModeLabel(mode)}.`, "info");
+      await loadJobs();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to retry job", "error");
     }
   }
 
@@ -555,10 +580,12 @@ export function App() {
         <JobsDrawer
           jobs={jobs}
           colabAvailable={Boolean(health?.capabilities.colab_available)}
-          defaultGpu={health?.capabilities.colab_default_gpu ?? "L4"}
+          gpuMode={colabGpuMode}
+          onGpuModeChange={setColabGpuMode}
           onClose={() => setShowJobsDrawer(false)}
           onUploadForColab={handleUploadForColab}
           onCancelJob={handleCancelJob}
+          onRetryJob={handleRetryJob}
           onOpenBookById={handleOpenBookById}
         />
       )}
