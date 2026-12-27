@@ -7,6 +7,7 @@ const STRINGS = {
 
     // Navigation
     navLibrary: "ಗ್ರಂಥಾಲಯ",
+    navComics: "ಕಾಮಿಕ್ಸ್ / ಮಂಗಾ",
     navTracker: "ಪುಸ್ತಕ ಪಟ್ಟಿ",
     navSettings: "ಸೆಟ್ಟಿಂಗ್ಸ್",
     navColabJobs: "ಕೊಲ್ಯಾಬ್",
@@ -120,6 +121,7 @@ const STRINGS = {
 
     // Navigation
     navLibrary: "Library",
+    navComics: "Comics & Manga",
     navTracker: "Book Tracker",
     navSettings: "Settings",
     navColabJobs: "Colab Jobs",

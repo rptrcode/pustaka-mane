@@ -9,7 +9,7 @@ export type ComicDirection = "ltr" | "rtl";
 export type ComicFit = "fit-height" | "fit-width" | "original";
 export type ReadingStatus = "unread" | "reading" | "finished";
 export type ColabJobType = "comic_colorize";
-export type ColorizeMode = "style" | "fast";
+export type ColorizeMode = "fast" | "balanced" | "rich" | "style";
 export type ColabGpuMode = "l4_only" | "l4_t4" | "t4_only";
 export type ColabJobStatus =
   | "queued"
@@ -67,6 +67,12 @@ export interface AuthStatusResponse {
   authenticated: boolean;
 }
 
+export interface EncodedStyleVariant {
+  mode: ColorizeMode;
+  book_id: string;
+  title: string;
+}
+
 export interface BookSummary {
   id: string;
   title: string;
@@ -83,6 +89,9 @@ export interface BookSummary {
   series_index: number | null;
   has_cover: boolean;
   cover_url: string | null;
+  colorize_mode: ColorizeMode | null;
+  source_book_id: string | null;
+  encoded_styles: EncodedStyleVariant[];
   status: ReadingStatus;
   progress_percent: number;
   locator_type: string;
@@ -90,6 +99,37 @@ export interface BookSummary {
   added_at: string;
   updated_at: string;
   last_opened_at: string | null;
+}
+
+export interface UploadCheckItem {
+  filename: string;
+  file_size: number;
+  sha256?: string | null;
+}
+
+export interface UploadCheckMatch {
+  filename: string;
+  exists: boolean;
+  book_id: string | null;
+  title: string | null;
+}
+
+export interface UploadCheckResponse {
+  results: UploadCheckMatch[];
+}
+
+export interface ColabDirectoryInfo {
+  path: string;
+  label: string;
+  comic_count: number;
+}
+
+export interface ColabDirectoryJobResponse {
+  directory: string;
+  queued_count: number;
+  skipped_count: number;
+  jobs: ColabJobSummary[];
+  skipped_files: string[];
 }
 
 export interface ComicPageInfo {

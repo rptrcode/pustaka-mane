@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { COLORIZE_MODE_OPTIONS, getColorizeModeMeta } from "../colorizeModes";
 import { useAutoHideChrome } from "../hooks/useAutoHideChrome";
 import { useFullscreen } from "../hooks/useFullscreen";
 import type {
   AppSettings,
   BookSummary,
+  ColorizeMode,
   ComicDirection,
   ComicFit,
   ComicLayout,
@@ -16,7 +18,8 @@ interface ComicReaderProps {
   settings: AppSettings;
   colabAvailable?: boolean;
   colabDefaultGpu?: string;
-  onColorizeBook?: () => void;
+  onColorizeBook?: (mode?: ColorizeMode) => void;
+  onOpenBookById?: (bookId: string) => Promise<void>;
   onSettingsChange: (next: AppSettings) => void;
   onSaveProgress: (page: number, percent: number) => void;
   onBack: () => void;
@@ -45,6 +48,7 @@ export function ComicReader({
   colabAvailable = false,
   colabDefaultGpu = "L4",
   onColorizeBook,
+  onOpenBookById,
   onSettingsChange,
   onSaveProgress,
   onBack,
@@ -380,21 +384,53 @@ export function ComicReader({
 
             {colabAvailable && onColorizeBook && (
               <div className="control-group" style={{ marginTop: "1.25rem", paddingTop: "1rem", borderTop: "1px solid var(--border)" }}>
-                <label>Colab GPU Colorization</label>
-                <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", margin: "0 0 0.6rem" }}>
-                  Colorizes B&amp;W pages on Colab {colabDefaultGpu} while keeping existing color pages untouched.
+                <label>Colab GPU Colorization ({colabDefaultGpu})</label>
+                {book.encoded_styles.length > 0 && (
+                  <div className="encoded-styles-row" style={{ marginBottom: "0.55rem" }}>
+                    <span className="encoded-styles-label">Encoded:</span>
+                    {book.encoded_styles.map((variant) => (
+                      <button
+                        key={variant.mode}
+                        type="button"
+                        className={`style-chip style-chip-${variant.mode} ${
+                          variant.book_id === book.id ? "style-chip-current" : ""
+                        }`}
+                        title={`Open ${variant.title}`}
+                        onClick={() => {
+                          if (onOpenBookById && variant.book_id !== book.id) {
+                            setShowControls(false);
+                            void onOpenBookById(variant.book_id);
+                          }
+                        }}
+                      >
+                        {getColorizeModeMeta(variant.mode).shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", margin: "0 0 0.55rem" }}>
+                  Re-encode from the original B&amp;W source in any richness stage (no re-upload):
                 </p>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ width: "100%" }}
-                  onClick={() => {
-                    setShowControls(false);
-                    onColorizeBook();
-                  }}
-                >
-                  Colorize B&amp;W Pages ({colabDefaultGpu})
-                </button>
+                <div className="segmented richness-segmented">
+                  {COLORIZE_MODE_OPTIONS.map((opt) => {
+                    const already = book.encoded_styles.some((v) => v.mode === opt.value);
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`btn ${already ? "btn-encoded-done" : ""}`}
+                        style={{ padding: "0.28rem 0.45rem", fontSize: "0.78rem" }}
+                        title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
+                        onClick={() => {
+                          setShowControls(false);
+                          onColorizeBook(opt.value);
+                        }}
+                      >
+                        {already ? `✓ ${opt.shortLabel}` : opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </aside>

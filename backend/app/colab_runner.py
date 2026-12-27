@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from .config import AppConfig, detect_colab_binary
+from .schemas import normalize_colorize_mode
 
 _LOG = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ def build_colorize_exec_code(
     colorize_mode: str = "style",
 ) -> str:
     """Build IPython-safe remote runner code that streams child stdout/stderr over IOPub."""
-    mode = "fast" if colorize_mode == "fast" else "style"
+    mode = normalize_colorize_mode(colorize_mode)
     return (
         "import os, subprocess, sys\n"
         "env = os.environ.copy()\n"

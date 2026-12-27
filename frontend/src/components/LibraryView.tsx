@@ -17,15 +17,11 @@ interface LibraryViewProps {
   onToggleView: () => void;
   onOpenBook: (book: BookSummary) => void;
   onUploadFiles: (files: FileList | File[]) => Promise<void>;
-  onUploadForColab: (files: FileList | File[]) => Promise<void>;
-  onColorizeBook: (book: BookSummary) => Promise<void>;
-  colabAvailable: boolean;
-  colabDefaultGpu: string;
+  skipExistingUploads: boolean;
+  onSkipExistingUploadsChange: (next: boolean) => void;
   onScan: () => Promise<void>;
   onDeleteBook: (book: BookSummary) => Promise<void>;
 }
-
-const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -48,15 +44,12 @@ export function LibraryView({
   onToggleView,
   onOpenBook,
   onUploadFiles,
-  onUploadForColab,
-  onColorizeBook,
-  colabAvailable,
-  colabDefaultGpu,
+  skipExistingUploads,
+  onSkipExistingUploadsChange,
   onScan,
   onDeleteBook,
 }: LibraryViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const colabInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const lang = settings.ui_language ?? "kn";
@@ -74,7 +67,6 @@ export function LibraryView({
     { value: "kindle", label: "MOBI / AZW3" },
     { value: "fb2", label: "FB2" },
     { value: "pdf", label: "PDF" },
-    { value: "comic", label: "Comics (CBR/CBZ/CB7)" },
     { value: "md", label: "Markdown" },
     { value: "mermaid", label: "Mermaid" },
     { value: "txt", label: "TXT" },
@@ -85,16 +77,6 @@ export function LibraryView({
     setBusy(true);
     try {
       await onUploadFiles(files);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleColabFiles(files: FileList | File[]) {
-    if (!files.length) return;
-    setBusy(true);
-    try {
-      await onUploadForColab(files);
     } finally {
       setBusy(false);
     }
@@ -174,37 +156,19 @@ export function LibraryView({
           >
             {t(lang, "uploadBook")}
           </button>
-          {colabAvailable && (
-            <>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => colabInputRef.current?.click()}
-                disabled={busy}
-                title={`Upload comic (.cbz/.cbr/.cb7) to colorize B&W pages on Colab ${colabDefaultGpu} GPU`}
-              >
-                Colab {colabDefaultGpu}
-              </button>
-              <input
-                ref={colabInputRef}
-                type="file"
-                accept=".cbz,.cbr,.cb7"
-                multiple
-                hidden
-                onChange={(e) => {
-                  if (e.target.files) {
-                    void handleColabFiles(e.target.files);
-                    e.target.value = "";
-                  }
-                }}
-              />
-            </>
-          )}
+          <label className="skip-dup-toggle" style={{ marginLeft: "0.2rem" }}>
+            <input
+              type="checkbox"
+              checked={skipExistingUploads}
+              onChange={(e) => onSkipExistingUploadsChange(e.target.checked)}
+            />
+            <span>Skip duplicates</span>
+          </label>
         </div>
         <input
           ref={fileInputRef}
           type="file"
-          accept=".epub,.mobi,.azw3,.kf8,.fb2,.pdf,.cbz,.cbr,.cb7,.md,.markdown,.mdown,.txt,.mmd,.mermaid"
+          accept=".epub,.mobi,.azw3,.kf8,.fb2,.pdf,.md,.markdown,.mdown,.txt,.mmd,.mermaid"
           multiple
           hidden
           onChange={(e) => {
@@ -226,10 +190,10 @@ export function LibraryView({
         onDrop={handleDrop}
       >
         <span style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>
-          Drag & drop <strong>.epub</strong>, <strong>.mobi</strong>, <strong>.azw3</strong>,{" "}
-          <strong>.fb2</strong>, <strong>.pdf</strong>, <strong>.cbr/.cbz/.cb7</strong>,{" "}
-          <strong>.md</strong>, <strong>.mmd</strong>, or <strong>.txt</strong> files here, or
-          configure local folders in <code>config.yaml</code>.
+          Drag &amp; drop <strong>.epub</strong>, <strong>.mobi</strong>, <strong>.azw3</strong>,{" "}
+          <strong>.fb2</strong>, <strong>.pdf</strong>, <strong>.md</strong>, <strong>.mmd</strong>,
+          or <strong>.txt</strong> files here (comics/manga live in the{" "}
+          <strong>Comics &amp; Manga</strong> tab).
         </span>
       </div>
 
@@ -323,20 +287,6 @@ export function LibraryView({
                         : t(lang, "libraryFolderSource")}
                     </span>
                     <div style={{ display: "flex", gap: "0.35rem" }}>
-                      {colabAvailable && COMIC_FORMATS.has(book.format) && (
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ padding: "0.2rem 0.5rem", fontSize: "0.78rem" }}
-                          title={`Colorize B&W pages on Colab ${colabDefaultGpu} GPU`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void onColorizeBook(book);
-                          }}
-                        >
-                          {t(lang, "colorizeBtn")}
-                        </button>
-                      )}
                       <button
                         type="button"
                         className="btn btn-danger"

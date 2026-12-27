@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { ColabGpuMode, ColabJobSummary, ColabUsageResponse, ColorizeMode } from "../types";
+import { COLORIZE_MODE_OPTIONS, getColorizeModeMeta } from "../colorizeModes";
+import type {
+  ColabDirectoryInfo,
+  ColabGpuMode,
+  ColabJobSummary,
+  ColabUsageResponse,
+  ColorizeMode,
+} from "../types";
 
 interface JobsDrawerProps {
   jobs: ColabJobSummary[];
@@ -11,10 +18,21 @@ interface JobsDrawerProps {
   onGpuModeChange: (mode: ColabGpuMode) => void;
   colorizeMode: ColorizeMode;
   onColorizeModeChange: (mode: ColorizeMode) => void;
+  skipExistingUploads: boolean;
+  onSkipExistingUploadsChange: (next: boolean) => void;
+  directories: ColabDirectoryInfo[];
+  onRefreshDirectories: () => Promise<void>;
+  onConvertDirectory: (opts: {
+    directory: string;
+    recursive: boolean;
+    colorize_mode: ColorizeMode;
+    skip_already_encoded: boolean;
+  }) => Promise<void>;
   onClose: () => void;
   onUploadForColab: (files: FileList | File[]) => Promise<void>;
   onCancelJob: (jobId: string) => Promise<void>;
   onRetryJob: (jobId: string, mode: ColabGpuMode) => Promise<void>;
+  onReencodeJob: (jobId: string, colorizeMode: ColorizeMode) => Promise<void>;
   onOpenBookById: (bookId: string) => Promise<void>;
 }
 
@@ -24,19 +42,6 @@ const GPU_MODE_OPTIONS: { value: ColabGpuMode; label: string; desc: string }[] =
   { value: "l4_only", label: "L4 only", desc: "Keep at L4 (5 retries)" },
   { value: "l4_t4", label: "L4 → T4", desc: "Try L4, fallback to T4" },
   { value: "t4_only", label: "T4 direct", desc: "Use T4 directly" },
-];
-
-const COLORIZE_MODE_OPTIONS: { value: ColorizeMode; label: string; desc: string }[] = [
-  {
-    value: "style",
-    label: "Style-Matched (Watercolor)",
-    desc: "ControlNet + IP-Adapter matched to comic's own color pages (~3-4s/page)",
-  },
-  {
-    value: "fast",
-    label: "Fast (MangaColorV2)",
-    desc: "Fast U-Net colorization (~0.5s/page)",
-  },
 ];
 
 function formatJobTime(iso: string): string {
@@ -78,16 +83,34 @@ export function JobsDrawer({
   onGpuModeChange,
   colorizeMode,
   onColorizeModeChange,
+  skipExistingUploads,
+  onSkipExistingUploadsChange,
+  directories,
+  onRefreshDirectories,
+  onConvertDirectory,
   onClose,
   onUploadForColab,
   onCancelJob,
   onRetryJob,
+  onReencodeJob,
   onOpenBookById,
 }: JobsDrawerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [consoleOverrides, setConsoleOverrides] = useState<Record<string, boolean>>({});
+  const [reencodeJobId, setReencodeJobId] = useState<string | null>(null);
+  const [showDirBatch, setShowDirBatch] = useState(false);
+  const [dirPath, setDirPath] = useState("");
+  const [dirRecursive, setDirRecursive] = useState(true);
+  const [dirSkipEncoded, setDirSkipEncoded] = useState(true);
   const [copiedJobId, setCopiedJobId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    if (!dirPath && directories.length > 0) {
+      setDirPath(directories[0].path);
+    }
+  }, [directories, dirPath]);
 
   async function handleCopyLog(jobId: string, text: string) {
     try {
@@ -124,10 +147,27 @@ export function JobsDrawer({
   }
 
   async function handleFiles(files: FileList | File[]) {
-    if (!files.length) return;
+    const comicFiles = Array.from(files).filter((f) => /\.(cbz|cbr|cb7)$/i.test(f.name));
+    if (!comicFiles.length) return;
     setUploading(true);
     try {
-      await onUploadForColab(files);
+      await onUploadForColab(comicFiles);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleConvertDir() {
+    const cleaned = dirPath.trim();
+    if (!cleaned) return;
+    setUploading(true);
+    try {
+      await onConvertDirectory({
+        directory: cleaned,
+        recursive: dirRecursive,
+        colorize_mode: colorizeMode,
+        skip_already_encoded: dirSkipEncoded,
+      });
     } finally {
       setUploading(false);
     }
@@ -135,6 +175,7 @@ export function JobsDrawer({
 
   const activeModeLabel =
     GPU_MODE_OPTIONS.find((m) => m.value === gpuMode)?.label ?? "L4 only";
+  const activeRichness = getColorizeModeMeta(colorizeMode);
 
   return (
     <div className="jobs-drawer-backdrop" onClick={onClose}>
@@ -245,21 +286,24 @@ export function JobsDrawer({
                 marginBottom: "0.35rem",
               }}
             >
-              Colorization Engine
+              Colorization Richness: <strong>{activeRichness.label}</strong> ({activeRichness.speed})
             </div>
-            <div className="segmented">
+            <div className="segmented richness-segmented">
               {COLORIZE_MODE_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
                   className={`btn ${colorizeMode === opt.value ? "btn-active" : ""}`}
-                  style={{ padding: "0.32rem 0.5rem", fontSize: "0.78rem" }}
-                  title={opt.desc}
+                  style={{ padding: "0.32rem 0.45rem", fontSize: "0.76rem" }}
+                  title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
                   onClick={() => onColorizeModeChange(opt.value)}
                 >
-                  {opt.label}
+                  {opt.shortLabel}
                 </button>
               ))}
+            </div>
+            <div style={{ fontSize: "0.74rem", color: "var(--text-muted)", marginTop: "0.28rem" }}>
+              {activeRichness.desc}
             </div>
           </div>
 
@@ -269,13 +313,114 @@ export function JobsDrawer({
             disabled={!colabAvailable || uploading}
             onClick={() => fileInputRef.current?.click()}
           >
-            {uploading ? "Uploading…" : `Upload Comic (${activeModeLabel})`}
+            {uploading ? "Working…" : `Upload (${activeModeLabel} · ${activeRichness.shortLabel})`}
           </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={!colabAvailable || uploading}
+            onClick={() => folderInputRef.current?.click()}
+            title="Upload all comics from a local folder"
+          >
+            Local Folder
+          </button>
+          <button
+            type="button"
+            className={`btn ${showDirBatch ? "btn-active" : ""}`}
+            disabled={!colabAvailable || uploading}
+            onClick={() => {
+              const next = !showDirBatch;
+              setShowDirBatch(next);
+              if (next) void onRefreshDirectories();
+            }}
+          >
+            Server Folder
+          </button>
+          <label className="skip-dup-toggle" style={{ width: "100%" }}>
+            <input
+              type="checkbox"
+              checked={skipExistingUploads}
+              onChange={(e) => onSkipExistingUploadsChange(e.target.checked)}
+            />
+            <span>Skip already-uploaded files</span>
+          </label>
+
+          {showDirBatch && (
+            <div className="colab-dir-panel" style={{ width: "100%" }}>
+              {directories.length > 0 && (
+                <select
+                  className="btn"
+                  style={{ width: "100%", marginBottom: "0.35rem", fontSize: "0.78rem" }}
+                  value={directories.some((d) => d.path === dirPath) ? dirPath : ""}
+                  onChange={(e) => {
+                    if (e.target.value) setDirPath(e.target.value);
+                  }}
+                >
+                  <option value="">Select discovered folder…</option>
+                  {directories.map((d) => (
+                    <option key={d.path} value={d.path}>
+                      {d.label} ({d.comic_count})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <input
+                type="text"
+                className="search-input"
+                style={{ width: "100%", marginBottom: "0.35rem", fontSize: "0.8rem" }}
+                placeholder="/path/to/manga/folder"
+                value={dirPath}
+                onChange={(e) => setDirPath(e.target.value)}
+              />
+              <div className="colab-dir-flags" style={{ marginBottom: "0.4rem" }}>
+                <label className="skip-dup-toggle">
+                  <input
+                    type="checkbox"
+                    checked={dirRecursive}
+                    onChange={(e) => setDirRecursive(e.target.checked)}
+                  />
+                  <span>Recursive</span>
+                </label>
+                <label className="skip-dup-toggle">
+                  <input
+                    type="checkbox"
+                    checked={dirSkipEncoded}
+                    onChange={(e) => setDirSkipEncoded(e.target.checked)}
+                  />
+                  <span>Skip encoded</span>
+                </label>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ width: "100%", fontSize: "0.8rem" }}
+                disabled={!colabAvailable || uploading || !dirPath.trim()}
+                onClick={() => void handleConvertDir()}
+              >
+                Convert All in Directory ({activeRichness.shortLabel})
+              </button>
+            </div>
+          )}
+
           <input
             ref={fileInputRef}
             type="file"
             accept=".cbz,.cbr,.cb7"
             multiple
+            hidden
+            onChange={(e) => {
+              if (e.target.files) {
+                void handleFiles(e.target.files);
+                e.target.value = "";
+              }
+            }}
+          />
+          <input
+            ref={folderInputRef}
+            type="file"
+            accept=".cbz,.cbr,.cb7"
+            multiple
+            webkitdirectory=""
             hidden
             onChange={(e) => {
               if (e.target.files) {
@@ -321,7 +466,8 @@ export function JobsDrawer({
                     <div style={{ minWidth: 0 }}>
                       <div className="job-title">{job.source_title}</div>
                       <div className="job-subtitle">
-                        {gpuBadgeLabel(job)} · {formatJobTime(job.created_at)}
+                        {gpuBadgeLabel(job)} · {getColorizeModeMeta(job.colorize_mode).label} ·{" "}
+                        {formatJobTime(job.created_at)}
                       </div>
                     </div>
                     <span className={`job-pill job-pill-${job.status}`}>{job.status}</span>
@@ -411,6 +557,20 @@ export function JobsDrawer({
                       </button>
                     )}
 
+                    {!isActive && colabAvailable && (
+                      <button
+                        type="button"
+                        className={`btn ${reencodeJobId === job.id ? "btn-active" : ""}`}
+                        style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
+                        title="Re-encode this comic with a different richness stage without re-uploading"
+                        onClick={() =>
+                          setReencodeJobId((cur) => (cur === job.id ? null : job.id))
+                        }
+                      >
+                        Re-encode
+                      </button>
+                    )}
+
                     {job.log_tail && (
                       <>
                         <button
@@ -437,6 +597,31 @@ export function JobsDrawer({
                       </>
                     )}
                   </div>
+
+                  {reencodeJobId === job.id && !isActive && colabAvailable && (
+                    <div className="reencode-inline-picker" style={{ marginTop: "0.5rem" }}>
+                      <div className="reencode-inline-title">
+                        Re-encode with new richness (no re-upload):
+                      </div>
+                      <div className="reencode-inline-buttons">
+                        {COLORIZE_MODE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            className={`btn ${job.colorize_mode === opt.value ? "btn-encoded-done" : ""}`}
+                            style={{ padding: "0.2rem 0.45rem", fontSize: "0.74rem" }}
+                            title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
+                            onClick={() => {
+                              setReencodeJobId(null);
+                              void onReencodeJob(job.id, opt.value);
+                            }}
+                          >
+                            {job.colorize_mode === opt.value ? `✓ ${opt.shortLabel}` : opt.shortLabel}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })

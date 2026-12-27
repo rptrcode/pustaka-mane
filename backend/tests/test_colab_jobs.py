@@ -683,11 +683,28 @@ def test_colorize_painted_composite_preserves_ink_margins_and_paints_panel_inter
     pr, pg, pb = out.getpixel((40, 40))
     assert pr > 180 and pg < 150 and pb < 110
 
-    # Exec code propagates --mode style / --mode fast
-    style_code = build_colorize_exec_code("/s.py", "/in.cbr", "/out.cbz", colorize_mode="style")
-    fast_code = build_colorize_exec_code("/s.py", "/in.cbr", "/out.cbz", colorize_mode="fast")
-    assert "'--mode', 'style'" in style_code
-    assert "'--mode', 'fast'" in fast_code
+    # Exec code propagates all 4 richness modes: fast, balanced, rich, style
+    for mode in ("fast", "balanced", "rich", "style"):
+        code = build_colorize_exec_code("/s.py", "/in.cbr", "/out.cbz", colorize_mode=mode)
+        assert f"'--mode', '{mode}'" in code
+
+    # Richness presets progress cleanly from U-Net fast -> balanced -> diffusion rich -> style
+    assert colorize_comic.get_richness_preset("fast")["engine"] == "unet"
+    assert colorize_comic.get_richness_preset("balanced")["engine"] == "unet"
+    assert colorize_comic.get_richness_preset("balanced")["palette_transfer"] is True
+    assert colorize_comic.get_richness_preset("rich")["engine"] == "diffusion"
+    assert colorize_comic.get_richness_preset("style")["engine"] == "diffusion"
+    assert colorize_comic.get_richness_preset("rich")["steps"] < colorize_comic.get_richness_preset("style")["steps"]
+
+    # LAB palette transfer shifts cool source toward warm reference without crashing
+    cool_src = Image.new("RGB", (32, 32), color=(90, 120, 190))
+    warm_ref = Image.new("RGB", (32, 32), color=(215, 130, 70))
+    shifted = colorize_comic.transfer_color_palette(cool_src, warm_ref, strength=0.75)
+    sr, _, sb = shifted.getpixel((16, 16))
+    assert sr > 130 and sb < 160
+    # Warm fallback grade when ref_im is None
+    graded = colorize_comic.transfer_color_palette(cool_src, None, strength=0.65)
+    assert graded.size == (32, 32)
 
 
 def test_speech_bubble_mask_fills_hollow_letter_counters() -> None:
@@ -716,3 +733,183 @@ def test_speech_bubble_mask_fills_hollow_letter_counters() -> None:
     assert mask[64, 82] >= 0.99
     # Dark panel outside the bubble stays unmasked (0.0)
     assert mask[10, 10] == 0.0
+
+
+def test_encoded_styles_reencode_without_reupload_and_books_vs_comics_filter(tmp_path: Path) -> None:
+    cbz_bytes = _make_sample_cbz_bytes()
+    exec_modes: list[str] = []
+
+    def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        sub = cmd[1]
+        if sub == "exec":
+            text = input_text or ""
+            for m in ("fast", "balanced", "rich", "style"):
+                if f"'--mode', '{m}'" in text:
+                    exec_modes.append(m)
+            return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
+        if sub == "download":
+            Path(cmd[-1]).write_bytes(cbz_bytes)
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, lib_dir = _make_colab_client(tmp_path, fake_cmd)
+    (lib_dir / "Nausicaa 01.cbz").write_bytes(cbz_bytes)
+    (lib_dir / "Notes.md").write_text("# Reading Notes\n", encoding="utf-8")
+
+    with client:
+        client.post("/api/library/scan")
+
+        # Separate Books vs Comics filters
+        books_only = client.get("/api/books?format=books").json()
+        comics_only = client.get("/api/books?format=comic").json()
+        assert [b["format"] for b in books_only] == ["md"]
+        assert [c["format"] for c in comics_only] == ["cbz"]
+
+        comic = comics_only[0]
+        assert comic["encoded_styles"] == []
+
+        # 1. Encode as 'fast'
+        j_fast = client.post(
+            f"/api/jobs/colab/books/{comic['id']}",
+            json={"colorize_mode": "fast"},
+        ).json()
+        done_fast = _wait_for_terminal_job(client, j_fast["id"])
+        assert done_fast["status"] == "completed"
+        assert done_fast["colorize_mode"] == "fast"
+        fast_book_id = done_fast["output_book_id"]
+        assert fast_book_id is not None
+
+        # 2. Re-encode from the colorized 'fast' edition as 'balanced' -> must target original source comic
+        j_bal = client.post(
+            f"/api/jobs/colab/books/{fast_book_id}",
+            json={"colorize_mode": "balanced"},
+        ).json()
+        assert j_bal["book_id"] == comic["id"]
+        done_bal = _wait_for_terminal_job(client, j_bal["id"])
+        assert done_bal["status"] == "completed"
+        assert done_bal["colorize_mode"] == "balanced"
+
+        # 3. Re-encode directly from a past job via /reencode as 'rich' (no re-upload)
+        reenc_res = client.post(
+            f"/api/jobs/{j_fast['id']}/reencode",
+            json={"colorize_mode": "rich"},
+        )
+        assert reenc_res.status_code == 201
+        done_rich = _wait_for_terminal_job(client, reenc_res.json()["id"])
+        assert done_rich["status"] == "completed"
+        assert done_rich["colorize_mode"] == "rich"
+        assert exec_modes == ["fast", "balanced", "rich"]
+
+        # Verify encoded_styles metadata on original comic and colorized editions
+        refreshed_orig = client.get(f"/api/books/{comic['id']}").json()
+        assert [v["mode"] for v in refreshed_orig["encoded_styles"]] == ["fast", "balanced", "rich"]
+        refreshed_fast = client.get(f"/api/books/{fast_book_id}").json()
+        assert refreshed_fast["colorize_mode"] == "fast"
+        assert refreshed_fast["source_book_id"] == comic["id"]
+        assert [v["mode"] for v in refreshed_fast["encoded_styles"]] == ["fast", "balanced", "rich"]
+
+
+def test_duplicate_upload_check_and_ignore_and_directory_batch_convert(tmp_path: Path) -> None:
+    import hashlib
+
+    cbz_bytes = _make_sample_cbz_bytes()
+    cbz_bytes_2 = cbz_bytes + b"\x00"  # distinct content hash
+    cbz_bytes_upload = cbz_bytes + b"\x00\x00"  # distinct upload hash not in scanned lib_dir
+
+    def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        sub = cmd[1]
+        if sub == "exec":
+            return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
+        if sub == "download":
+            Path(cmd[-1]).write_bytes(cbz_bytes)
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, lib_dir = _make_colab_client(tmp_path, fake_cmd)
+    series_dir = lib_dir / "Akira"
+    series_dir.mkdir(parents=True, exist_ok=True)
+    (series_dir / "Akira 01.cbz").write_bytes(cbz_bytes)
+    (series_dir / "Akira 02.cbz").write_bytes(cbz_bytes_2)
+    (series_dir / "Akira 01 [Colorized - Fast].cbz").write_bytes(cbz_bytes)
+
+    with client:
+        # 1. Library upload + check-uploaded + ignore_duplicates
+        up1 = client.post(
+            "/api/books/upload",
+            files={"file": ("single.cbz", cbz_bytes_upload, "application/vnd.comicbook+zip")},
+        )
+        assert up1.status_code == 201
+        first_id = up1.json()["id"]
+
+        sha = hashlib.sha256(cbz_bytes_upload).hexdigest()
+        chk = client.post(
+            "/api/books/check-uploaded",
+            json={
+                "files": [
+                    {"filename": "renamed_copy.cbz", "file_size": len(cbz_bytes_upload), "sha256": sha},
+                    {"filename": "brand_new.cbz", "file_size": 1234, "sha256": "0" * 64},
+                ]
+            },
+        )
+        assert chk.status_code == 200
+        results = chk.json()["results"]
+        assert results[0]["exists"] is True
+        assert results[0]["book_id"] == first_id
+        assert results[1]["exists"] is False
+
+        # Duplicate library upload with ignore_duplicates=true returns 200 + X-Pustaka-Duplicate header
+        up_dup = client.post(
+            "/api/books/upload",
+            files={"file": ("single_dup.cbz", cbz_bytes_upload, "application/vnd.comicbook+zip")},
+            data={"ignore_duplicates": "true"},
+        )
+        assert up_dup.status_code == 200
+        assert up_dup.headers.get("X-Pustaka-Duplicate") == "true"
+        assert up_dup.json()["id"] == first_id
+
+        # Duplicate Colab upload with ignore_duplicates=true is ignored (409)
+        colab_dup = client.post(
+            "/api/jobs/colab/upload",
+            files={"file": ("single_dup.cbz", cbz_bytes_upload, "application/vnd.comicbook+zip")},
+            data={"colorize_mode": "balanced", "ignore_duplicates": "true"},
+        )
+        assert colab_dup.status_code == 409
+
+        # 2. Directory discovery and batch conversion
+        dirs_res = client.get("/api/jobs/colab/directories")
+        assert dirs_res.status_code == 200
+        dir_paths = [d["path"] for d in dirs_res.json()]
+        assert str(series_dir.resolve()) in dir_paths
+
+        batch_res = client.post(
+            "/api/jobs/colab/directory",
+            json={
+                "directory": str(series_dir),
+                "recursive": True,
+                "colorize_mode": "balanced",
+                "skip_already_encoded": True,
+            },
+        )
+        assert batch_res.status_code == 201
+        batch = batch_res.json()
+        # Should queue Akira 01 & Akira 02, and skip Akira 01 [Colorized - Fast].cbz
+        assert batch["queued_count"] == 2
+        assert batch["skipped_count"] == 1
+        for j in batch["jobs"]:
+            done = _wait_for_terminal_job(client, j["id"])
+            assert done["status"] == "completed"
+            assert done["colorize_mode"] == "balanced"
+
+        # Re-running the same directory with skip_already_encoded=True skips all already-encoded comics
+        batch_again = client.post(
+            "/api/jobs/colab/directory",
+            json={
+                "directory": str(series_dir),
+                "recursive": True,
+                "colorize_mode": "balanced",
+                "skip_already_encoded": True,
+            },
+        )
+        assert batch_again.status_code == 201
+        assert batch_again.json()["queued_count"] == 0
+        assert batch_again.json()["skipped_count"] == 3

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import sqlite3
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from ..auth import require_auth
 from ..comics import list_comic_pages, read_comic_page
@@ -15,12 +16,19 @@ from ..db import utc_now_iso
 from ..extractors import SUPPORTED_EXTENSIONS
 from ..scanner import index_single_file, scan_library
 from ..schemas import (
+    COLORIZE_MODES,
     BookSummary,
+    ColorizeMode,
     ComicPageInfo,
     ComicPagesResponse,
+    EncodedStyleVariant,
     ReadingProgressResponse,
     ReadingProgressUpdate,
     ScanResult,
+    UploadCheckMatch,
+    UploadCheckRequest,
+    UploadCheckResponse,
+    normalize_colorize_mode,
 )
 
 router = APIRouter(prefix="/api", tags=["books"], dependencies=[Depends(require_auth)])
@@ -43,18 +51,91 @@ MEDIA_TYPES: dict[str, str] = {
 }
 
 
-def _row_to_book_summary(row: sqlite3.Row) -> BookSummary:
+_TITLE_STYLE_RE = re.compile(r"\[Colorized(?:\s*-\s*(Fast|Balanced|Rich|Style))?\]", re.IGNORECASE)
+
+
+def _infer_style_from_name(name: str) -> ColorizeMode | None:
+    m = _TITLE_STYLE_RE.search(name)
+    if not m:
+        return None
+    tag = (m.group(1) or "style").strip().lower()
+    return normalize_colorize_mode(tag)
+
+
+def _load_encoded_style_maps(
+    conn: sqlite3.Connection,
+) -> tuple[
+    dict[str, tuple[ColorizeMode, str | None]],
+    dict[str, dict[ColorizeMode, EncodedStyleVariant]],
+]:
+    rows = conn.execute(
+        """
+        SELECT pj.book_id AS source_id,
+               pj.output_book_id AS output_id,
+               pj.colorize_mode,
+               b.title AS output_title
+        FROM processing_jobs pj
+        JOIN books b ON b.id = pj.output_book_id
+        WHERE pj.status = 'completed' AND pj.output_book_id IS NOT NULL
+        ORDER BY COALESCE(pj.finished_at, pj.created_at) DESC
+        """
+    ).fetchall()
+
+    output_info: dict[str, tuple[ColorizeMode, str | None]] = {}
+    variants_by_source: dict[str, dict[ColorizeMode, EncodedStyleVariant]] = {}
+    for r in rows:
+        out_id = str(r["output_id"])
+        src_id = str(r["source_id"]) if r["source_id"] else None
+        mode = normalize_colorize_mode(str(r["colorize_mode"] or "style"))
+        if out_id not in output_info:
+            output_info[out_id] = (mode, src_id)
+        if src_id:
+            bucket = variants_by_source.setdefault(src_id, {})
+            if mode not in bucket:
+                bucket[mode] = EncodedStyleVariant(
+                    mode=mode,
+                    book_id=out_id,
+                    title=str(r["output_title"]),
+                )
+    return output_info, variants_by_source
+
+
+def _row_to_book_summary(
+    row: sqlite3.Row,
+    *,
+    output_info: dict[str, tuple[ColorizeMode, str | None]] | None = None,
+    variants_by_source: dict[str, dict[ColorizeMode, EncodedStyleVariant]] | None = None,
+) -> BookSummary:
     word_count = int(row["word_count"] or 0)
     est_minutes = max(1, math.ceil(word_count / 220)) if word_count > 0 else 0
     cover_path = row["cover_path"]
     has_cover = bool(cover_path and Path(str(cover_path)).is_file())
     book_id = str(row["id"])
+    title = str(row["title"])
+    fmt = str(row["format"])
+
+    own_mode: ColorizeMode | None = None
+    source_book_id: str | None = None
+    encoded_styles: list[EncodedStyleVariant] = []
+    if fmt in COMIC_FORMATS:
+        if output_info and book_id in output_info:
+            own_mode, source_book_id = output_info[book_id]
+        else:
+            own_mode = _infer_style_from_name(title) or _infer_style_from_name(str(row["file_path"]))
+
+        family_source = source_book_id or book_id
+        if variants_by_source and family_source in variants_by_source:
+            vmap = variants_by_source[family_source]
+            encoded_styles = [vmap[m] for m in COLORIZE_MODES if m in vmap]
+        elif own_mode is not None:
+            encoded_styles = [EncodedStyleVariant(mode=own_mode, book_id=book_id, title=title)]
+
     return BookSummary(
         id=book_id,
-        title=str(row["title"]),
+        title=title,
         author=str(row["author"] or ""),
         description=str(row["description"] or ""),
-        format=str(row["format"]),
+        format=fmt,
         source_type=row["source_type"],
         file_size=int(row["file_size"]),
         word_count=word_count,
@@ -65,6 +146,9 @@ def _row_to_book_summary(row: sqlite3.Row) -> BookSummary:
         series_index=row["series_index"],
         has_cover=has_cover,
         cover_url=f"/api/books/{book_id}/cover" if has_cover else None,
+        colorize_mode=own_mode,
+        source_book_id=source_book_id,
+        encoded_styles=encoded_styles,
         status=row["status"],
         progress_percent=float(row["progress_percent"] or 0.0),
         locator_type=str(row["locator_type"] or "scroll"),
@@ -112,6 +196,8 @@ def list_books(
             clauses.append("b.format IN ('mobi', 'azw3')")
         elif fmt_clean == "comic":
             clauses.append("b.format IN ('cbz', 'cbr', 'cb7')")
+        elif fmt_clean == "books":
+            clauses.append("b.format NOT IN ('cbz', 'cbr', 'cb7')")
         else:
             clauses.append("b.format = ?")
             params.append(fmt_clean)
@@ -129,14 +215,27 @@ def list_books(
     """
     with request.app.state.db.connect() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [_row_to_book_summary(row) for row in rows]
+        output_info, variants_by_source = _load_encoded_style_maps(conn)
+    return [
+        _row_to_book_summary(
+            row,
+            output_info=output_info,
+            variants_by_source=variants_by_source,
+        )
+        for row in rows
+    ]
 
 
 @router.get("/books/{book_id}", response_model=BookSummary)
 def get_book(book_id: str, request: Request) -> BookSummary:
     with request.app.state.db.connect() as conn:
         row = _fetch_book(conn, book_id)
-    return _row_to_book_summary(row)
+        output_info, variants_by_source = _load_encoded_style_maps(conn)
+    return _row_to_book_summary(
+        row,
+        output_info=output_info,
+        variants_by_source=variants_by_source,
+    )
 
 
 @router.get("/books/{book_id}/cover")
@@ -244,8 +343,50 @@ def get_comic_page(book_id: str, page_index: int, request: Request) -> Response:
     )
 
 
+@router.post("/books/check-uploaded", response_model=UploadCheckResponse)
+def check_uploaded_books(payload: UploadCheckRequest, request: Request) -> UploadCheckResponse:
+    results: list[UploadCheckMatch] = []
+    with request.app.state.db.connect() as conn:
+        all_rows = conn.execute("SELECT id, title, file_path, file_hash, file_size FROM books").fetchall()
+        by_hash = {
+            str(r["file_hash"]): r
+            for r in all_rows
+            if Path(str(r["file_path"])).is_file()
+        }
+        by_name_size: dict[tuple[str, int], sqlite3.Row] = {}
+        for r in all_rows:
+            if Path(str(r["file_path"])).is_file():
+                key = (Path(str(r["file_path"])).name.lower(), int(r["file_size"]))
+                by_name_size.setdefault(key, r)
+
+    for item in payload.files:
+        match: sqlite3.Row | None = None
+        if item.sha256:
+            match = by_hash.get(item.sha256.strip().lower())
+        if match is None:
+            key = (Path(item.filename).name.lower(), int(item.file_size))
+            match = by_name_size.get(key)
+        if match is not None:
+            results.append(
+                UploadCheckMatch(
+                    filename=item.filename,
+                    exists=True,
+                    book_id=str(match["id"]),
+                    title=str(match["title"]),
+                )
+            )
+        else:
+            results.append(UploadCheckMatch(filename=item.filename, exists=False))
+
+    return UploadCheckResponse(results=results)
+
+
 @router.post("/books/upload", response_model=BookSummary, status_code=status.HTTP_201_CREATED)
-async def upload_book(request: Request, file: UploadFile = File(...)) -> BookSummary:
+async def upload_book(
+    request: Request,
+    file: UploadFile = File(...),
+    ignore_duplicates: bool = Form(default=True),
+) -> BookSummary | JSONResponse:
     if not file.filename:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Filename required")
 
@@ -258,6 +399,29 @@ async def upload_book(request: Request, file: UploadFile = File(...)) -> BookSum
             detail=f"Unsupported format '{ext}'. Supported formats: {allowed}",
         )
 
+    content = await file.read()
+    content_hash = hashlib.sha256(content).hexdigest()
+
+    if ignore_duplicates:
+        with request.app.state.db.connect() as conn:
+            existing = conn.execute(
+                "SELECT id, file_path FROM books WHERE file_hash = ? LIMIT 1",
+                (content_hash,),
+            ).fetchone()
+            if existing is not None and Path(str(existing["file_path"])).is_file():
+                row = _fetch_book(conn, str(existing["id"]))
+                output_info, variants_by_source = _load_encoded_style_maps(conn)
+                summary = _row_to_book_summary(
+                    row,
+                    output_info=output_info,
+                    variants_by_source=variants_by_source,
+                )
+                return JSONResponse(
+                    content=summary.model_dump(),
+                    status_code=status.HTTP_200_OK,
+                    headers={"X-Pustaka-Duplicate": "true"},
+                )
+
     safe_stem = SAFE_FILENAME_RE.sub("_", Path(original_name).stem).strip(" ._") or "document"
     upload_dir = request.app.state.config.upload_path
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -266,7 +430,6 @@ async def upload_book(request: Request, file: UploadFile = File(...)) -> BookSum
     if target_path.exists():
         target_path = upload_dir / f"{safe_stem}-{uuid.uuid4().hex[:6]}{ext}"
 
-    content = await file.read()
     target_path.write_bytes(content)
 
     book_id, _ = index_single_file(
@@ -274,7 +437,12 @@ async def upload_book(request: Request, file: UploadFile = File(...)) -> BookSum
     )
     with request.app.state.db.connect() as conn:
         row = _fetch_book(conn, book_id)
-    return _row_to_book_summary(row)
+        output_info, variants_by_source = _load_encoded_style_maps(conn)
+    return _row_to_book_summary(
+        row,
+        output_info=output_info,
+        variants_by_source=variants_by_source,
+    )
 
 
 @router.delete("/books/{book_id}", status_code=status.HTTP_204_NO_CONTENT)

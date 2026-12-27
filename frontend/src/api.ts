@@ -4,9 +4,12 @@ import type {
   BookNote,
   BookNoteType,
   BookSummary,
+  ColabDirectoryInfo,
+  ColabDirectoryJobResponse,
   ColabJobSummary,
   ColabJobsListResponse,
   ColabUsageResponse,
+  ColorizeMode,
   ComicPagesResponse,
   HealthResponse,
   ReadingProgressResponse,
@@ -15,6 +18,8 @@ import type {
   TrackedBook,
   TrackedBookPayload,
   TrackedBooksSummary,
+  UploadCheckItem,
+  UploadCheckResponse,
 } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -94,13 +99,40 @@ export const api = {
     return new File([blob], `book.${format}`, { type: blob.type });
   },
 
-  uploadBook: (file: File) => {
+  checkUploadedFiles: (files: UploadCheckItem[]) =>
+    request<UploadCheckResponse>("/api/books/check-uploaded", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ files }),
+    }),
+
+  uploadBook: async (
+    file: File,
+    opts?: { ignore_duplicates?: boolean },
+  ): Promise<{ book: BookSummary; duplicateSkipped: boolean }> => {
     const form = new FormData();
     form.append("file", file);
-    return request<BookSummary>("/api/books/upload", {
+    if (opts?.ignore_duplicates !== undefined) {
+      form.append("ignore_duplicates", String(opts.ignore_duplicates));
+    }
+    const res = await fetch("/api/books/upload", {
       method: "POST",
+      credentials: "include",
       body: form,
     });
+    if (!res.ok) {
+      let message = `Request failed (${res.status})`;
+      try {
+        const data = (await res.json()) as { detail?: string };
+        if (data.detail) message = data.detail;
+      } catch {
+        // ignore non-JSON error body
+      }
+      throw new Error(message);
+    }
+    const book = (await res.json()) as BookSummary;
+    const duplicateSkipped = res.headers.get("X-Pustaka-Duplicate") === "true";
+    return { book, duplicateSkipped };
   },
 
   deleteBook: (id: string) =>
@@ -129,7 +161,12 @@ export const api = {
 
   uploadForColab: (
     file: File,
-    opts?: { gpu?: string; allow_t4_fallback?: boolean; colorize_mode?: "style" | "fast" },
+    opts?: {
+      gpu?: string;
+      allow_t4_fallback?: boolean;
+      colorize_mode?: ColorizeMode;
+      ignore_duplicates?: boolean;
+    },
   ) => {
     const form = new FormData();
     form.append("file", file);
@@ -141,6 +178,9 @@ export const api = {
     if (opts?.colorize_mode) {
       form.append("colorize_mode", opts.colorize_mode);
     }
+    if (opts?.ignore_duplicates !== undefined) {
+      form.append("ignore_duplicates", String(opts.ignore_duplicates));
+    }
     return request<ColabJobSummary>("/api/jobs/colab/upload", {
       method: "POST",
       body: form,
@@ -149,7 +189,7 @@ export const api = {
 
   startColabBookJob: (
     bookId: string,
-    opts?: { gpu?: string; allow_t4_fallback?: boolean; colorize_mode?: "style" | "fast" },
+    opts?: { gpu?: string; allow_t4_fallback?: boolean; colorize_mode?: ColorizeMode },
   ) =>
     request<ColabJobSummary>(`/api/jobs/colab/books/${bookId}`, {
       method: "POST",
@@ -162,9 +202,35 @@ export const api = {
       }),
     }),
 
+  reencodeJob: (
+    jobId: string,
+    opts: { colorize_mode: ColorizeMode; gpu?: string; allow_t4_fallback?: boolean },
+  ) =>
+    request<ColabJobSummary>(`/api/jobs/${jobId}/reencode`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(opts),
+    }),
+
+  listColabDirectories: () => request<ColabDirectoryInfo[]>("/api/jobs/colab/directories"),
+
+  startColabDirectoryJob: (payload: {
+    directory: string;
+    recursive?: boolean;
+    colorize_mode: ColorizeMode;
+    gpu?: string;
+    allow_t4_fallback?: boolean;
+    skip_already_encoded?: boolean;
+  }) =>
+    request<ColabDirectoryJobResponse>("/api/jobs/colab/directory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
   retryJob: (
     jobId: string,
-    opts?: { gpu?: string; allow_t4_fallback?: boolean; colorize_mode?: "style" | "fast" },
+    opts?: { gpu?: string; allow_t4_fallback?: boolean; colorize_mode?: ColorizeMode },
   ) =>
     request<ColabJobSummary>(`/api/jobs/${jobId}/retry`, {
       method: "POST",

@@ -1,0 +1,640 @@
+import { useEffect, useRef, useState, type DragEvent } from "react";
+import { COLORIZE_MODE_OPTIONS, getColorizeModeMeta } from "../colorizeModes";
+import { t } from "../i18n";
+import type {
+  AppSettings,
+  BookSummary,
+  ColabDirectoryInfo,
+  ColabGpuMode,
+  ColorizeMode,
+  ReadingStatus,
+} from "../types";
+
+interface ComicsViewProps {
+  comics: BookSummary[];
+  settings: AppSettings;
+  loading: boolean;
+  notice: string | null;
+  error: string | null;
+  searchQuery: string;
+  statusFilter: ReadingStatus | "";
+  formatFilter: string;
+  onSearchChange: (q: string) => void;
+  onStatusFilterChange: (status: ReadingStatus | "") => void;
+  onFormatFilterChange: (fmt: string) => void;
+  onToggleView: () => void;
+  onOpenBook: (book: BookSummary) => void;
+  onOpenBookById: (bookId: string) => Promise<void>;
+  onUploadFiles: (files: FileList | File[]) => Promise<void>;
+  onUploadForColab: (files: FileList | File[]) => Promise<void>;
+  onColorizeBook: (book: BookSummary, mode?: ColorizeMode) => Promise<void>;
+  onConvertDirectory: (opts: {
+    directory: string;
+    recursive: boolean;
+    colorize_mode: ColorizeMode;
+    skip_already_encoded: boolean;
+  }) => Promise<void>;
+  colabAvailable: boolean;
+  gpuMode: ColabGpuMode;
+  onGpuModeChange: (mode: ColabGpuMode) => void;
+  colorizeMode: ColorizeMode;
+  onColorizeModeChange: (mode: ColorizeMode) => void;
+  skipExistingUploads: boolean;
+  onSkipExistingUploadsChange: (next: boolean) => void;
+  directories: ColabDirectoryInfo[];
+  onRefreshDirectories: () => Promise<void>;
+  onScan: () => Promise<void>;
+  onDeleteBook: (book: BookSummary) => Promise<void>;
+}
+
+const GPU_MODE_OPTIONS: { value: ColabGpuMode; label: string }[] = [
+  { value: "l4_only", label: "L4 only" },
+  { value: "l4_t4", label: "L4 → T4" },
+  { value: "t4_only", label: "T4 direct" },
+];
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function ComicsView({
+  comics,
+  settings,
+  loading,
+  notice,
+  error,
+  searchQuery,
+  statusFilter,
+  formatFilter,
+  onSearchChange,
+  onStatusFilterChange,
+  onFormatFilterChange,
+  onToggleView,
+  onOpenBook,
+  onOpenBookById,
+  onUploadFiles,
+  onUploadForColab,
+  onColorizeBook,
+  onConvertDirectory,
+  colabAvailable,
+  gpuMode,
+  onGpuModeChange,
+  colorizeMode,
+  onColorizeModeChange,
+  skipExistingUploads,
+  onSkipExistingUploadsChange,
+  directories,
+  onRefreshDirectories,
+  onScan,
+  onDeleteBook,
+}: ComicsViewProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const colabInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [reencodeOpenId, setReencodeOpenId] = useState<string | null>(null);
+  const [showDirPanel, setShowDirPanel] = useState(false);
+  const [dirPath, setDirPath] = useState("");
+  const [dirRecursive, setDirRecursive] = useState(true);
+  const [dirSkipEncoded, setDirSkipEncoded] = useState(true);
+  const lang = settings.ui_language ?? "kn";
+
+  useEffect(() => {
+    if (!dirPath && directories.length > 0) {
+      setDirPath(directories[0].path);
+    }
+  }, [directories, dirPath]);
+
+  const activeRichness = getColorizeModeMeta(colorizeMode);
+
+  const statusOptions: { value: ReadingStatus | ""; label: string }[] = [
+    { value: "", label: t(lang, "statusAll") },
+    { value: "unread", label: t(lang, "statusUnread") },
+    { value: "reading", label: t(lang, "statusReading") },
+    { value: "finished", label: t(lang, "statusFinished") },
+  ];
+
+  const formatOptions: { value: string; label: string }[] = [
+    { value: "comic", label: "All Comics (CBZ/CBR/CB7)" },
+    { value: "cbz", label: "CBZ" },
+    { value: "cbr", label: "CBR" },
+    { value: "cb7", label: "CB7" },
+  ];
+
+  async function handleFiles(files: FileList | File[]) {
+    if (!files.length) return;
+    setBusy(true);
+    try {
+      await onUploadFiles(files);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleColabFiles(files: FileList | File[]) {
+    const comicFiles = Array.from(files).filter((f) => /\.(cbz|cbr|cb7)$/i.test(f.name));
+    if (!comicFiles.length) return;
+    setBusy(true);
+    try {
+      await onUploadForColab(comicFiles);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleScan() {
+    setBusy(true);
+    try {
+      await onScan();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConvertDirSubmit() {
+    const cleaned = dirPath.trim();
+    if (!cleaned) return;
+    setBusy(true);
+    try {
+      await onConvertDirectory({
+        directory: cleaned,
+        recursive: dirRecursive,
+        colorize_mode: colorizeMode,
+        skip_already_encoded: dirSkipEncoded,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDragging(false);
+    if (e.dataTransfer.files?.length) {
+      void handleFiles(e.dataTransfer.files);
+    }
+  }
+
+  return (
+    <main className="main-container">
+      {notice && <div className="banner">{notice}</div>}
+      {error && <div className="banner error">{error}</div>}
+
+      {colabAvailable && (
+        <section className="colab-studio-bar" aria-label="Colab comic colorization controls">
+          <div className="colab-studio-row">
+            <div className="colab-studio-group" style={{ flex: "1 1 320px" }}>
+              <div className="colab-studio-label">
+                Colorization Richness: <strong>{activeRichness.label}</strong> ({activeRichness.speed})
+              </div>
+              <div className="segmented richness-segmented">
+                {COLORIZE_MODE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`btn ${colorizeMode === opt.value ? "btn-active" : ""}`}
+                    style={{ padding: "0.3rem 0.5rem", fontSize: "0.8rem" }}
+                    title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
+                    onClick={() => onColorizeModeChange(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="colab-studio-hint">{activeRichness.desc}</div>
+            </div>
+
+            <div className="colab-studio-group" style={{ flex: "0 1 250px" }}>
+              <div className="colab-studio-label">GPU Policy</div>
+              <div className="segmented">
+                {GPU_MODE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`btn ${gpuMode === opt.value ? "btn-active" : ""}`}
+                    style={{ padding: "0.3rem 0.45rem", fontSize: "0.78rem" }}
+                    onClick={() => onGpuModeChange(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="colab-studio-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              onClick={() => colabInputRef.current?.click()}
+            >
+              Upload &amp; Colorize ({activeRichness.shortLabel})
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => folderInputRef.current?.click()}
+              title="Pick a local folder of .cbz/.cbr/.cb7 files to upload and colorize"
+            >
+              Upload Local Folder
+            </button>
+            <button
+              type="button"
+              className={`btn ${showDirPanel ? "btn-active" : ""}`}
+              disabled={busy}
+              onClick={() => {
+                const next = !showDirPanel;
+                setShowDirPanel(next);
+                if (next) void onRefreshDirectories();
+              }}
+            >
+              Convert Server Directory
+            </button>
+            <label className="skip-dup-toggle">
+              <input
+                type="checkbox"
+                checked={skipExistingUploads}
+                onChange={(e) => onSkipExistingUploadsChange(e.target.checked)}
+              />
+              <span>Skip already-uploaded files</span>
+            </label>
+          </div>
+
+          {showDirPanel && (
+            <div className="colab-dir-panel">
+              <div className="colab-dir-controls">
+                {directories.length > 0 && (
+                  <select
+                    className="btn"
+                    value={directories.some((d) => d.path === dirPath) ? dirPath : ""}
+                    onChange={(e) => {
+                      if (e.target.value) setDirPath(e.target.value);
+                    }}
+                    aria-label="Known comic directories"
+                  >
+                    <option value="">Select discovered folder…</option>
+                    {directories.map((d) => (
+                      <option key={d.path} value={d.path}>
+                        {d.label} ({d.comic_count} comic{d.comic_count === 1 ? "" : "s"})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  type="text"
+                  className="search-input"
+                  style={{ flex: "1 1 260px" }}
+                  placeholder="/path/to/manga/folder"
+                  value={dirPath}
+                  onChange={(e) => setDirPath(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy || !dirPath.trim()}
+                  onClick={() => void handleConvertDirSubmit()}
+                >
+                  Convert All ({activeRichness.shortLabel})
+                </button>
+              </div>
+              <div className="colab-dir-flags">
+                <label className="skip-dup-toggle">
+                  <input
+                    type="checkbox"
+                    checked={dirRecursive}
+                    onChange={(e) => setDirRecursive(e.target.checked)}
+                  />
+                  <span>Include subdirectories</span>
+                </label>
+                <label className="skip-dup-toggle">
+                  <input
+                    type="checkbox"
+                    checked={dirSkipEncoded}
+                    onChange={(e) => setDirSkipEncoded(e.target.checked)}
+                  />
+                  <span>Skip comics already encoded as {activeRichness.label}</span>
+                </label>
+              </div>
+            </div>
+          )}
+
+          <input
+            ref={colabInputRef}
+            type="file"
+            accept=".cbz,.cbr,.cb7"
+            multiple
+            hidden
+            onChange={(e) => {
+              if (e.target.files) {
+                void handleColabFiles(e.target.files);
+                e.target.value = "";
+              }
+            }}
+          />
+          <input
+            ref={folderInputRef}
+            type="file"
+            accept=".cbz,.cbr,.cb7"
+            multiple
+            webkitdirectory=""
+            hidden
+            onChange={(e) => {
+              if (e.target.files) {
+                void handleColabFiles(e.target.files);
+                e.target.value = "";
+              }
+            }}
+          />
+        </section>
+      )}
+
+      <div className="toolbar library-toolbar">
+        <input
+          type="search"
+          className="search-input"
+          placeholder="Search comics & manga..."
+          value={searchQuery}
+          onChange={(e) => onSearchChange(e.target.value)}
+        />
+
+        <select
+          className="btn library-format-select"
+          value={formatFilter || "comic"}
+          onChange={(e) => onFormatFilterChange(e.target.value)}
+          aria-label="Filter comics by format"
+        >
+          {formatOptions.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
+        <div className="filter-scroll-row">
+          {statusOptions.map((opt) => (
+            <button
+              key={opt.value || "all"}
+              type="button"
+              className={`btn ${statusFilter === opt.value ? "btn-active" : ""}`}
+              onClick={() => onStatusFilterChange(opt.value)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="toolbar-actions">
+          <button type="button" className="btn" onClick={onToggleView}>
+            {settings.library_view === "grid" ? t(lang, "listView") : t(lang, "gridView")}
+          </button>
+
+          <button type="button" className="btn" onClick={handleScan} disabled={busy}>
+            {t(lang, "rescan")}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={busy}
+          >
+            Upload Comic
+          </button>
+        </div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".cbz,.cbr,.cb7"
+          multiple
+          hidden
+          onChange={(e) => {
+            if (e.target.files) {
+              void handleFiles(e.target.files);
+              e.target.value = "";
+            }
+          }}
+        />
+      </div>
+
+      <div
+        className={`dropzone ${dragging ? "dragging" : ""}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={handleDrop}
+      >
+        <span style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>
+          Drag &amp; drop <strong>.cbz</strong>, <strong>.cbr</strong>, or <strong>.cb7</strong>{" "}
+          comics/manga here.{" "}
+          {skipExistingUploads ? "Duplicate files already in your library are skipped automatically." : ""}
+        </span>
+      </div>
+
+      {loading ? (
+        <div className="empty-state">Loading comics &amp; manga...</div>
+      ) : comics.length === 0 ? (
+        <div className="empty-state">
+          <p style={{ fontSize: "1.05rem", marginBottom: "0.4rem" }}>No comics or manga found yet.</p>
+          <p style={{ fontSize: "0.9rem", margin: 0 }}>
+            Upload <code>.cbz</code> / <code>.cbr</code> / <code>.cb7</code> archives above or point{" "}
+            <code>paths.library_dirs</code> in <code>config.yaml</code> to your manga folder and
+            click <strong>Rescan</strong>.
+          </p>
+        </div>
+      ) : (
+        <div className={settings.library_view === "grid" ? "book-grid" : "book-list"}>
+          {comics.map((book) => {
+            const encodedModes = new Set(book.encoded_styles.map((v) => v.mode));
+            const isReencodeOpen = reencodeOpenId === book.id;
+
+            return (
+              <article
+                key={book.id}
+                className={`book-card ${settings.library_view === "list" ? "book-card-list" : ""}`}
+                onClick={() => onOpenBook(book)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onOpenBook(book);
+                  }
+                }}
+              >
+                <div className="book-cover-wrap">
+                  {book.has_cover && book.cover_url ? (
+                    <img
+                      src={book.cover_url}
+                      alt={`${book.title} cover`}
+                      className="book-cover-img"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className="book-cover-placeholder">
+                      <span className="badge">{book.format}</span>
+                      <span className="book-cover-placeholder-title">{book.title}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="book-card-body">
+                  <div>
+                    <div className="book-card-header">
+                      <h2 className="book-title">{book.title}</h2>
+                      <div style={{ display: "flex", gap: "0.25rem", flexShrink: 0 }}>
+                        {book.colorize_mode && (
+                          <span
+                            className={`badge style-badge style-badge-${book.colorize_mode}`}
+                            title={`Encoded with ${getColorizeModeMeta(book.colorize_mode).label}`}
+                          >
+                            {getColorizeModeMeta(book.colorize_mode).shortLabel}
+                          </span>
+                        )}
+                        <span className="badge">{book.format}</span>
+                      </div>
+                    </div>
+                    {book.series_name && (
+                      <p className="book-author">
+                        {book.series_name}
+                        {book.series_index !== null ? ` #${book.series_index}` : ""}
+                      </p>
+                    )}
+
+                    <div
+                      className="encoded-styles-row"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {book.encoded_styles.length > 0 ? (
+                        <>
+                          <span className="encoded-styles-label">Encoded:</span>
+                          {book.encoded_styles.map((variant) => (
+                            <button
+                              key={`${book.id}-${variant.mode}`}
+                              type="button"
+                              className={`style-chip style-chip-${variant.mode} ${
+                                variant.book_id === book.id ? "style-chip-current" : ""
+                              }`}
+                              title={`Open ${variant.title} (${getColorizeModeMeta(variant.mode).label})`}
+                              onClick={() => void onOpenBookById(variant.book_id)}
+                            >
+                              {getColorizeModeMeta(variant.mode).shortLabel}
+                            </button>
+                          ))}
+                        </>
+                      ) : (
+                        <span className="encoded-styles-label">Original (not yet colorized)</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="book-meta" style={{ marginBottom: "0.4rem" }}>
+                      <span>
+                        {book.page_count > 0
+                          ? `${book.page_count} pages · ${formatFileSize(book.file_size)}`
+                          : formatFileSize(book.file_size)}
+                      </span>
+                      <span>
+                        {book.status === "finished"
+                          ? t(lang, "statusFinished")
+                          : `${Math.round(book.progress_percent)}%`}
+                      </span>
+                    </div>
+                    <div className="progress-track">
+                      <div
+                        className="progress-fill"
+                        style={{ width: `${Math.min(100, Math.max(0, book.progress_percent))}%` }}
+                      />
+                    </div>
+
+                    {colabAvailable && isReencodeOpen && (
+                      <div
+                        className="reencode-inline-picker"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="reencode-inline-title">
+                          Re-encode from original (no re-upload):
+                        </div>
+                        <div className="reencode-inline-buttons">
+                          {COLORIZE_MODE_OPTIONS.map((opt) => {
+                            const already = encodedModes.has(opt.value);
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                className={`btn ${already ? "btn-encoded-done" : ""}`}
+                                style={{ padding: "0.2rem 0.45rem", fontSize: "0.74rem" }}
+                                title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
+                                onClick={() => {
+                                  setReencodeOpenId(null);
+                                  void onColorizeBook(book, opt.value);
+                                }}
+                              >
+                                {already ? `✓ ${opt.shortLabel}` : opt.shortLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div
+                      className="book-meta book-card-footer"
+                      style={{ marginTop: "0.55rem", justifyContent: "space-between", gap: "0.4rem" }}
+                    >
+                      <span className="book-source-label">
+                        {book.source_type === "uploaded"
+                          ? t(lang, "uploadedSource")
+                          : t(lang, "libraryFolderSource")}
+                      </span>
+                      <div style={{ display: "flex", gap: "0.35rem" }}>
+                        {colabAvailable && (
+                          <button
+                            type="button"
+                            className={`btn ${isReencodeOpen ? "btn-active" : ""}`}
+                            style={{ padding: "0.2rem 0.5rem", fontSize: "0.78rem" }}
+                            title="Encode or re-encode this comic in any richness style without re-uploading"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setReencodeOpenId((cur) => (cur === book.id ? null : book.id));
+                            }}
+                          >
+                            {book.encoded_styles.length > 0 ? "Re-encode" : t(lang, "colorizeBtn")}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-danger"
+                          style={{ padding: "0.2rem 0.5rem", fontSize: "0.78rem" }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const promptText =
+                              book.source_type === "uploaded"
+                                ? `Delete uploaded file "${book.title}"?`
+                                : `Remove "${book.title}" from the library index? (Original file on disk will NOT be deleted.)`;
+                            if (window.confirm(promptText)) {
+                              void onDeleteBook(book);
+                            }
+                          }}
+                        >
+                          {t(lang, "removeBtn")}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </main>
+  );
+}

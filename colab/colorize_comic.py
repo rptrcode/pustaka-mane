@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Self-contained Colab L4 GPU comic colorization worker for Pustaka Mane.
+"""Self-contained Colab GPU comic colorization worker for Pustaka Mane.
 
-Supports two colorization engines:
-  - `style` (default): Reference-guided diffusion (SD1.5 DreamShaper-8 +
-    ControlNet Lineart Anime + IP-Adapter Plus) automatically conditioned on
-    the comic's own native color pages (e.g. Shirow's hand-painted watercolor/
-    gouache pages) with ink-line and margin preservation.
-  - `fast`: MangaColorizationV2 U-Net with FFDNet denoising and ink-preserving
-    luminance compositing (~0.5s/page).
+Supports four progressive richness stages (fast -> style-matched):
+  - `fast`: MangaColorizationV2 U-Net (576px) with FFDNet denoising (~0.5s/page).
+  - `balanced`: Hi-Res MangaColorizationV2 U-Net (768px) + CIE LAB color-palette
+    transfer matched to the comic's own native color pages (~0.8s/page).
+  - `rich`: Draft reference-guided diffusion (SD1.5 DreamShaper-8 + ControlNet
+    Lineart Anime + IP-Adapter Plus, 640px, 12 steps, ~1.5-2s/page).
+  - `style` (default): Full reference-guided diffusion (DreamShaper-8 + ControlNet
+    Lineart Anime + IP-Adapter Plus, 768px, 22 steps, ~3-4s/page) automatically
+    conditioned on the comic's own native color pages with ink-line, speech-bubble,
+    and margin preservation.
 
 Usage (executed inside a Google Colab GPU runtime via `colab exec`):
     python3 /content/colorize_comic.py \
@@ -43,6 +46,47 @@ DEFAULT_NEGATIVE_PROMPT = (
     "monochrome, grayscale, black and white, sepia, washed out, muddy, "
     "blurry text, lowres, deformed, watermark"
 )
+
+RICHNESS_PRESETS: dict[str, dict[str, object]] = {
+    "fast": {
+        "engine": "unet",
+        "label": "Fast (MangaColorizationV2)",
+        "max_size": 576,
+        "denoise_sigma": 25,
+        "palette_transfer": False,
+        "palette_strength": 0.0,
+    },
+    "balanced": {
+        "engine": "unet",
+        "label": "Balanced (Hi-Res U-Net + Palette Transfer)",
+        "max_size": 768,
+        "denoise_sigma": 25,
+        "palette_transfer": True,
+        "palette_strength": 0.65,
+    },
+    "rich": {
+        "engine": "diffusion",
+        "label": "Rich (Draft Diffusion + IP-Adapter)",
+        "style_width": 640,
+        "steps": 12,
+        "guidance": 5.0,
+        "ip_scale": 0.45,
+        "control_scale": 1.0,
+    },
+    "style": {
+        "engine": "diffusion",
+        "label": "Style-Matched (Full Diffusion + IP-Adapter)",
+        "style_width": 768,
+        "steps": 22,
+        "guidance": 5.5,
+        "ip_scale": 0.50,
+        "control_scale": 1.0,
+    },
+}
+
+
+def get_richness_preset(mode: str) -> dict[str, object]:
+    return RICHNESS_PRESETS.get(mode, RICHNESS_PRESETS["style"])
 
 
 def emit(line: str) -> None:
@@ -80,7 +124,8 @@ def ensure_dependencies(fmt: str, mode: str) -> None:
         except ImportError:
             pkgs.append(pkg)
 
-    if mode == "fast":
+    preset = get_richness_preset(mode)
+    if preset["engine"] == "unet":
         try:
             import matplotlib  # noqa: F401
         except ImportError:
@@ -425,6 +470,106 @@ def build_speech_bubble_mask(orig_gray):
     return np.asarray(bubble_full, dtype=np.float32) / 255.0
 
 
+def _rgb_to_lab(rgb_u8):
+    """Vectorized sRGB uint8 -> CIE LAB float32 (D65 illuminant) using NumPy only."""
+    import numpy as np
+
+    rgb = np.asarray(rgb_u8, dtype=np.float32) / 255.0
+    linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    x = linear[..., 0] * 0.4124564 + linear[..., 1] * 0.3575761 + linear[..., 2] * 0.1804375
+    y = linear[..., 0] * 0.2126729 + linear[..., 1] * 0.7151522 + linear[..., 2] * 0.0721750
+    z = linear[..., 0] * 0.0193339 + linear[..., 1] * 0.1191920 + linear[..., 2] * 0.9503041
+
+    xn, yn, zn = x / 0.95047, y / 1.00000, z / 1.08883
+    eps = 216.0 / 24389.0
+    kappa = 24389.0 / 27.0
+
+    def f(t):
+        return np.where(t > eps, np.cbrt(np.maximum(t, 0.0)), (kappa * t + 16.0) / 116.0)
+
+    fx, fy, fz = f(xn), f(yn), f(zn)
+    L = 116.0 * fy - 16.0
+    a = 500.0 * (fx - fy)
+    b = 200.0 * (fy - fz)
+    return np.stack([L, a, b], axis=-1)
+
+
+def _lab_to_rgb(lab):
+    """Vectorized CIE LAB float32 -> sRGB uint8 (D65 illuminant) using NumPy only."""
+    import numpy as np
+
+    L, a, b = lab[..., 0], lab[..., 1], lab[..., 2]
+    fy = (L + 16.0) / 116.0
+    fx = a / 500.0 + fy
+    fz = fy - b / 200.0
+    eps = 216.0 / 24389.0
+    kappa = 24389.0 / 27.0
+
+    xr = np.where(fx**3 > eps, fx**3, (116.0 * fx - 16.0) / kappa)
+    yr = np.where(L > kappa * eps, ((L + 16.0) / 116.0) ** 3, L / kappa)
+    zr = np.where(fz**3 > eps, fz**3, (116.0 * fz - 16.0) / kappa)
+
+    x, y, z = xr * 0.95047, yr * 1.00000, zr * 1.08883
+    r = x * 3.2404542 + y * -1.5371385 + z * -0.4985314
+    g = x * -0.9692660 + y * 1.8760108 + z * 0.0415560
+    bl = x * 0.0556434 + y * -0.2040259 + z * 1.0572252
+
+    linear = np.clip(np.stack([r, g, bl], axis=-1), 0.0, 1.0)
+    srgb = np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * (linear ** (1.0 / 2.4)) - 0.055)
+    return np.clip(np.round(srgb * 255.0), 0.0, 255.0).astype(np.uint8)
+
+
+def transfer_color_palette(src_im, ref_im=None, *, strength: float = 0.65):
+    """Transfer chromaticity palette from a native color comic page onto U-Net output in CIE LAB.
+
+    When no native color reference page exists, applies a subtle warm watercolor tonal grade
+    so `balanced` mode remains visibly richer than `fast`.
+    """
+    import numpy as np
+    from PIL import Image
+
+    strength = float(max(0.0, min(1.0, strength)))
+    if strength <= 0.0:
+        return src_im.convert("RGB")
+
+    src_lab = _rgb_to_lab(src_im.convert("RGB"))
+    out_lab = src_lab.copy()
+
+    if ref_im is not None:
+        ref_small = ref_im.convert("RGB").copy()
+        ref_small.thumbnail((384, 384))
+        ref_lab = _rgb_to_lab(ref_small)
+
+        src_mask = (src_lab[..., 0] > 12.0) & (src_lab[..., 0] < 94.0)
+        ref_mask = (ref_lab[..., 0] > 12.0) & (ref_lab[..., 0] < 94.0)
+        if np.any(src_mask) and np.any(ref_mask):
+            for ch in (1, 2):
+                s_vals = src_lab[..., ch][src_mask]
+                r_vals = ref_lab[..., ch][ref_mask]
+                s_mean, s_std = float(np.mean(s_vals)), max(1.0, float(np.std(s_vals)))
+                r_mean, r_std = float(np.mean(r_vals)), max(1.0, float(np.std(r_vals)))
+                scale = float(np.clip(r_std / s_std, 0.65, 1.55))
+                transferred = (src_lab[..., ch] - s_mean) * scale + r_mean
+                out_lab[..., ch] = src_lab[..., ch] * (1.0 - strength) + transferred * strength
+            # Subtle luminance richness alignment
+            l_strength = strength * 0.20
+            s_l = src_lab[..., 0][src_mask]
+            r_l = ref_lab[..., 0][ref_mask]
+            s_lm, s_ls = float(np.mean(s_l)), max(1.0, float(np.std(s_l)))
+            r_lm, r_ls = float(np.mean(r_l)), max(1.0, float(np.std(r_l)))
+            l_scale = float(np.clip(r_ls / s_ls, 0.85, 1.2))
+            l_trans = (src_lab[..., 0] - s_lm) * l_scale + r_lm
+            out_lab[..., 0] = np.clip(
+                src_lab[..., 0] * (1.0 - l_strength) + l_trans * l_strength, 0.0, 100.0
+            )
+    else:
+        # Warm watercolor/gouache tonal refinement when no color reference page exists
+        out_lab[..., 1] = src_lab[..., 1] * (1.0 + 0.18 * strength) + (2.0 * strength)
+        out_lab[..., 2] = src_lab[..., 2] * (1.0 + 0.18 * strength) + (4.0 * strength)
+
+    return Image.fromarray(_lab_to_rgb(out_lab), mode="RGB")
+
+
 def composite_painted_with_ink(
     orig_gray,
     painted_im,
@@ -568,27 +713,59 @@ def main() -> int:
     parser.add_argument("--output", required=True, help="Path to output .cbz archive")
     parser.add_argument(
         "--mode",
-        choices=("style", "fast"),
+        choices=("fast", "balanced", "rich", "style"),
         default="style",
-        help="Colorization engine: 'style' (ControlNet+IP-Adapter) or 'fast' (MangaColorizationV2)",
+        help=(
+            "Colorization richness stage: "
+            "'fast' (U-Net 576px), "
+            "'balanced' (Hi-Res U-Net 768px + LAB palette transfer), "
+            "'rich' (Draft Diffusion 640px/12 steps), "
+            "'style' (Full Style-Matched Diffusion 768px/22 steps)"
+        ),
     )
     parser.add_argument("--style-ref", default="", help="Optional explicit style reference image path")
-    parser.add_argument("--ip-scale", type=float, default=0.50, help="IP-Adapter style strength (default: 0.50)")
-    parser.add_argument("--control-scale", type=float, default=1.0, help="ControlNet lineart lock (default: 1.0)")
-    parser.add_argument("--steps", type=int, default=22, help="Diffusion steps per page in style mode (default: 22)")
-    parser.add_argument("--guidance", type=float, default=5.5, help="CFG guidance scale (default: 5.5)")
-    parser.add_argument("--style-width", type=int, default=768, help="Max inference width for style mode (default: 768)")
-    parser.add_argument("--prompt", default=DEFAULT_STYLE_PROMPT, help="Prompt for style-matched diffusion")
+    parser.add_argument("--ip-scale", type=float, default=None, help="Override IP-Adapter style strength")
+    parser.add_argument("--control-scale", type=float, default=None, help="Override ControlNet lineart lock")
+    parser.add_argument("--steps", type=int, default=None, help="Override diffusion steps per page")
+    parser.add_argument("--guidance", type=float, default=None, help="Override CFG guidance scale")
+    parser.add_argument("--style-width", type=int, default=None, help="Override max inference width for diffusion")
+    parser.add_argument("--prompt", default=DEFAULT_STYLE_PROMPT, help="Prompt for diffusion modes")
     parser.add_argument(
         "--max-size",
         type=int,
-        default=576,
-        help="Target inference width for fast mode (multiple of 32; default: 576)",
+        default=None,
+        help="Override target inference width for U-Net modes (multiple of 32)",
+    )
+    parser.add_argument(
+        "--palette-strength",
+        type=float,
+        default=None,
+        help="Override LAB palette transfer strength for balanced mode (0.0-1.0)",
     )
     parser.add_argument("--no-denoise", dest="denoise", action="store_false")
     parser.add_argument("--denoise-sigma", type=int, default=25)
     parser.set_defaults(denoise=True)
     args = parser.parse_args()
+
+    preset = get_richness_preset(args.mode)
+    engine = str(preset["engine"])
+    mode_label = str(preset["label"])
+    eff_max_size = int(args.max_size if args.max_size is not None else preset.get("max_size", 576))
+    eff_palette_transfer = bool(preset.get("palette_transfer", False))
+    eff_palette_strength = float(
+        args.palette_strength
+        if args.palette_strength is not None
+        else preset.get("palette_strength", 0.0)
+    )
+    eff_style_width = int(
+        args.style_width if args.style_width is not None else preset.get("style_width", 768)
+    )
+    eff_steps = int(args.steps if args.steps is not None else preset.get("steps", 22))
+    eff_guidance = float(args.guidance if args.guidance is not None else preset.get("guidance", 5.5))
+    eff_ip_scale = float(args.ip_scale if args.ip_scale is not None else preset.get("ip_scale", 0.50))
+    eff_control_scale = float(
+        args.control_scale if args.control_scale is not None else preset.get("control_scale", 1.0)
+    )
 
     input_path = Path(args.input)
     output_path = Path(args.output)
@@ -617,7 +794,8 @@ def main() -> int:
     style_ref_im = None
     fast_colorizer = None
 
-    if args.mode == "style":
+    needs_color_ref = engine == "diffusion" or eff_palette_transfer
+    if needs_color_ref:
         if args.style_ref and Path(args.style_ref).is_file():
             style_ref_im = Image.open(args.style_ref).convert("RGB")
             emit(f"PUSTAKA_STAGE Using explicit style reference: {Path(args.style_ref).name}")
@@ -627,14 +805,17 @@ def main() -> int:
                 ref_name, ref_bytes = picked
                 style_ref_im = Image.open(io.BytesIO(ref_bytes)).convert("RGB")
                 style_ref_im.thumbnail((768, 768))
-                emit(f"PUSTAKA_STAGE Using comic color page '{ref_name}' as watercolor/gouache style reference")
-            else:
+                emit(f"PUSTAKA_STAGE Using comic color page '{ref_name}' as color/style reference")
+            elif engine == "diffusion":
                 emit("PUSTAKA_STAGE No native color pages found; using default watercolor/gouache style prompt")
+            else:
+                emit("PUSTAKA_STAGE No native color pages found; applying warm watercolor palette grade")
 
+    if engine == "diffusion":
         style_pipe, has_ip_adapter = load_style_pipeline(
             device,
             style_ref_im,
-            ip_scale=args.ip_scale,
+            ip_scale=eff_ip_scale,
         )
     else:
         ensure_fast_model_repo()
@@ -648,7 +829,6 @@ def main() -> int:
             generator_path=str(WEIGHTS_DIR / "generator.zip"),
         )
 
-    mode_label = "Style-Matched (ControlNet+IP-Adapter)" if args.mode == "style" else "Fast (MangaColorizationV2)"
     emit(f"PUSTAKA_STAGE Processing {total} pages on {device.upper()} [{mode_label}]...")
     emit(f"PUSTAKA_PROGRESS 0 {total} 0")
 
@@ -669,24 +849,24 @@ def main() -> int:
                 orig_w, orig_h = im.size
                 orig_gray = im.convert("L")
 
-            if args.mode == "style":
+            if engine == "diffusion":
                 out_im = colorize_page_style(
                     style_pipe,
                     orig_gray,
                     style_ref_im=style_ref_im,
                     has_ip_adapter=has_ip_adapter,
                     device=device,
-                    max_width=args.style_width,
-                    steps=args.steps,
-                    guidance=args.guidance,
-                    control_scale=args.control_scale,
+                    max_width=eff_style_width,
+                    steps=eff_steps,
+                    guidance=eff_guidance,
+                    control_scale=eff_control_scale,
                     seed=42 + idx,
                     prompt=args.prompt,
                 )
             else:
                 rgb = orig_gray.convert("RGB")
                 arr = np.array(rgb)
-                infer_size = round_to_multiple(min(orig_w, orig_h), 32, min_val=256, max_val=args.max_size)
+                infer_size = round_to_multiple(min(orig_w, orig_h), 32, min_val=256, max_val=eff_max_size)
                 fast_colorizer.set_image(
                     arr,
                     size=infer_size,
@@ -696,7 +876,14 @@ def main() -> int:
                 colorized_arr = fast_colorizer.colorize()
                 if colorized_arr.dtype != np.uint8:
                     colorized_arr = np.clip(colorized_arr * 255.0, 0, 255).astype(np.uint8)
-                out_im = composite_painted_with_ink(orig_gray, Image.fromarray(colorized_arr), keep_margins=True)
+                painted_im = Image.fromarray(colorized_arr)
+                if eff_palette_transfer and eff_palette_strength > 0.0:
+                    painted_im = transfer_color_palette(
+                        painted_im,
+                        style_ref_im,
+                        strength=eff_palette_strength,
+                    )
+                out_im = composite_painted_with_ink(orig_gray, painted_im, keep_margins=True)
 
             buf = io.BytesIO()
             out_ext = Path(orig_name).suffix.lower()

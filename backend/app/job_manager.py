@@ -14,7 +14,13 @@ from .colab_runner import ColabCancelledError, ColabComicRunner
 from .config import AppConfig
 from .db import Database, utc_now_iso
 from .scanner import index_single_file
-from .schemas import ColabJobSummary, ColabJobType, ColorizeMode
+from .schemas import (
+    COLORIZE_MODE_LABELS,
+    ColabJobSummary,
+    ColabJobType,
+    ColorizeMode,
+    normalize_colorize_mode,
+)
 
 _LOG = logging.getLogger(__name__)
 SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._ -]+")
@@ -67,7 +73,9 @@ def _row_to_job_summary(row: sqlite3.Row) -> ColabJobSummary:
         source_title=str(row["source_title"]),
         source_filename=str(row["source_filename"]),
         job_type=row["job_type"],
-        colorize_mode=row["colorize_mode"] if "colorize_mode" in row.keys() else "style",
+        colorize_mode=normalize_colorize_mode(
+            row["colorize_mode"] if "colorize_mode" in row.keys() else "style"
+        ),
         status=row["status"],
         gpu_requested=str(row["gpu_requested"]),
         allow_t4_fallback=bool(row["allow_t4_fallback"]),
@@ -170,7 +178,7 @@ class ColabJobManager:
         )
         if gpu_req == "T4":
             eff_fallback = False
-        eff_mode: ColorizeMode = "fast" if colorize_mode == "fast" else "style"
+        eff_mode: ColorizeMode = normalize_colorize_mode(colorize_mode)
         gpu_label = f"{gpu_req} (T4 fallback)" if eff_fallback else gpu_req
 
         with self._db.connect() as conn:
@@ -228,7 +236,7 @@ class ColabJobManager:
         if next_gpu == "T4":
             next_fallback = False
         prev_mode = str(row["colorize_mode"]) if "colorize_mode" in row.keys() else "style"
-        next_mode: ColorizeMode = "fast" if (colorize_mode or prev_mode) == "fast" else "style"
+        next_mode: ColorizeMode = normalize_colorize_mode(colorize_mode or prev_mode)
         gpu_label = f"{next_gpu} (T4 fallback)" if next_fallback else next_gpu
 
         with self._db.connect() as conn:
@@ -267,6 +275,37 @@ class ColabJobManager:
         assert updated is not None
         self._queue.put(job_id)
         return _row_to_job_summary(updated)
+
+    def reencode_job(
+        self,
+        job_id: str,
+        *,
+        colorize_mode: ColorizeMode,
+        gpu: str | None = None,
+        allow_t4_fallback: bool | None = None,
+    ) -> ColabJobSummary | None:
+        with self._db.connect() as conn:
+            row = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            return None
+
+        source_path = Path(str(row["source_path"]))
+        if not source_path.is_file():
+            raise FileNotFoundError(f"Source file no longer exists: {source_path.name}")
+
+        next_gpu = (gpu or str(row["gpu_requested"]) or self._config.colab.default_gpu).strip().upper()
+        next_fallback = (
+            bool(row["allow_t4_fallback"]) if allow_t4_fallback is None else bool(allow_t4_fallback)
+        )
+        return self.enqueue_job(
+            source_path=source_path,
+            source_title=str(row["source_title"]),
+            book_id=row["book_id"],
+            job_type=row["job_type"],
+            gpu=next_gpu,
+            allow_t4_fallback=next_fallback,
+            colorize_mode=normalize_colorize_mode(colorize_mode),
+        )
 
     def list_jobs(self, limit: int = 30) -> tuple[list[ColabJobSummary], int, int]:
         with self._db.connect() as conn:
@@ -411,14 +450,17 @@ class ColabJobManager:
                 stage_message=f"Provisioning Colab {row['gpu_requested']} GPU...",
             )
 
+            eff_mode = normalize_colorize_mode(
+                str(row["colorize_mode"]) if "colorize_mode" in row.keys() else "style"
+            )
+            mode_tag = COLORIZE_MODE_LABELS[eff_mode]
             safe_stem = SAFE_STEM_RE.sub("_", source_path.stem).strip(" ._") or "comic"
             upload_dir = self._config.upload_path
             upload_dir.mkdir(parents=True, exist_ok=True)
-            out_path = upload_dir / f"{safe_stem} [Colorized].cbz"
+            out_path = upload_dir / f"{safe_stem} [Colorized - {mode_tag}].cbz"
             if out_path.exists():
-                out_path = upload_dir / f"{safe_stem} [Colorized]-{uuid.uuid4().hex[:6]}.cbz"
+                out_path = upload_dir / f"{safe_stem} [Colorized - {mode_tag}]-{uuid.uuid4().hex[:6]}.cbz"
 
-            eff_mode = str(row["colorize_mode"]) if "colorize_mode" in row.keys() else "style"
             result = self._runner.colorize_comic(
                 input_path=source_path,
                 output_path=out_path,

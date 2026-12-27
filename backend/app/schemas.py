@@ -16,7 +16,20 @@ ComicDirection = Literal["ltr", "rtl"]
 ComicFit = Literal["fit-height", "fit-width", "original"]
 ReadingStatus = Literal["unread", "reading", "finished"]
 ColabJobType = Literal["comic_colorize"]
-ColorizeMode = Literal["style", "fast"]
+ColorizeMode = Literal["fast", "balanced", "rich", "style"]
+COLORIZE_MODES: tuple[ColorizeMode, ...] = ("fast", "balanced", "rich", "style")
+COLORIZE_MODE_LABELS: dict[ColorizeMode, str] = {
+    "fast": "Fast",
+    "balanced": "Balanced",
+    "rich": "Rich",
+    "style": "Style",
+}
+
+
+def normalize_colorize_mode(raw: str | None, default: ColorizeMode = "style") -> ColorizeMode:
+    if raw in COLORIZE_MODES:
+        return raw  # type: ignore[return-value]
+    return default
 ColabJobStatus = Literal[
     "queued",
     "provisioning",
@@ -95,6 +108,12 @@ class ReadingProgressResponse(BaseModel):
     updated_at: str
 
 
+class EncodedStyleVariant(BaseModel):
+    mode: ColorizeMode
+    book_id: str
+    title: str
+
+
 class BookSummary(BaseModel):
     id: str
     title: str
@@ -111,6 +130,9 @@ class BookSummary(BaseModel):
     series_index: float | None = None
     has_cover: bool = False
     cover_url: str | None = None
+    colorize_mode: ColorizeMode | None = None
+    source_book_id: str | None = None
+    encoded_styles: list[EncodedStyleVariant] = Field(default_factory=list)
     status: ReadingStatus
     progress_percent: float
     locator_type: str
@@ -118,6 +140,27 @@ class BookSummary(BaseModel):
     added_at: str
     updated_at: str
     last_opened_at: str | None = None
+
+
+class UploadCheckItem(BaseModel):
+    filename: str
+    file_size: int = Field(ge=0)
+    sha256: str | None = None
+
+
+class UploadCheckRequest(BaseModel):
+    files: list[UploadCheckItem] = Field(default_factory=list)
+
+
+class UploadCheckMatch(BaseModel):
+    filename: str
+    exists: bool
+    book_id: str | None = None
+    title: str | None = None
+
+
+class UploadCheckResponse(BaseModel):
+    results: list[UploadCheckMatch] = Field(default_factory=list)
 
 
 class ComicPageInfo(BaseModel):
@@ -151,6 +194,35 @@ class ColabRetryJobRequest(BaseModel):
     gpu: str | None = None
     allow_t4_fallback: bool | None = None
     colorize_mode: ColorizeMode | None = None
+
+
+class ColabReencodeJobRequest(BaseModel):
+    colorize_mode: ColorizeMode
+    gpu: str | None = None
+    allow_t4_fallback: bool | None = None
+
+
+class ColabDirectoryInfo(BaseModel):
+    path: str
+    label: str
+    comic_count: int
+
+
+class ColabDirectoryJobRequest(BaseModel):
+    directory: str = Field(..., min_length=1)
+    recursive: bool = True
+    colorize_mode: ColorizeMode = "style"
+    gpu: str | None = None
+    allow_t4_fallback: bool | None = None
+    skip_already_encoded: bool = True
+
+
+class ColabDirectoryJobResponse(BaseModel):
+    directory: str
+    queued_count: int
+    skipped_count: int
+    jobs: list[ColabJobSummary] = Field(default_factory=list)
+    skipped_files: list[str] = Field(default_factory=list)
 
 
 class ColabJobSummary(BaseModel):
