@@ -293,7 +293,7 @@ class ColabJobManager:
             row = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
             if row is None:
                 return None
-            if row["status"] == "queued":
+            if row["status"] == "queued" or (row["status"] in ACTIVE_STATUSES and ev is None):
                 conn.execute(
                     """
                     UPDATE processing_jobs

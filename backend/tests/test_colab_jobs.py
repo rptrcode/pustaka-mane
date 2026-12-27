@@ -417,3 +417,52 @@ def test_colab_token_redaction_and_default_chunk_kb() -> None:
     redacted = redact_colab_tokens(raw)
     assert "eyJhbGci" not in redacted
     assert "colab-runtime-proxy-token=[REDACTED]" in redacted
+
+
+def test_colab_instant_cancel_during_retry_and_orphan_cancel(tmp_path: Path) -> None:
+    import threading
+    from backend.app.colab_runner import ColabCancelledError
+
+    cancel_ev = threading.Event()
+    calls = {"n": 0}
+
+    def fail_then_cancel(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        calls["n"] += 1
+        # Trigger cancellation while inside retry backoff
+        threading.Timer(0.05, cancel_ev.set).start()
+        return subprocess.CompletedProcess(cmd, 1, "", "transient error")
+
+    cfg = AppConfig(base_dir=tmp_path)
+    runner = ColabComicRunner(cfg, cmd_runner=fail_then_cancel)
+    t0 = time.monotonic()
+    try:
+        runner._run_checked(
+            ["colab", "new"],
+            label="provision L4",
+            cancel_event=cancel_ev,
+            retries=3,
+            retry_wait_sec=60,
+        )
+        raise AssertionError("Expected ColabCancelledError")
+    except ColabCancelledError:
+        pass
+    assert (time.monotonic() - t0) < 2.0
+    assert calls["n"] == 1
+
+    # Orphan active row (no live cancel event) should cancel immediately
+    client, _ = _make_colab_client(tmp_path, lambda cmd, input_text=None: subprocess.CompletedProcess(cmd, 0, "ok", ""))
+    with client:
+        db = client.app.state.db
+        with db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO processing_jobs (
+                    id, source_title, source_filename, source_path,
+                    job_type, status, gpu_requested, stage_message, created_at
+                ) VALUES ('orphan-1', 'Test', 'test.cbz', '/tmp/test.cbz',
+                          'comic_colorize', 'uploading', 'T4', 'Uploading...', '2026-12-27T00:00:00Z')
+                """
+            )
+        res = client.post("/api/jobs/orphan-1/cancel")
+        assert res.status_code == 200
+        assert res.json()["status"] == "cancelled"

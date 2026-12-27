@@ -150,7 +150,7 @@ class ColabComicRunner:
             return ColabUsageInfo(available=False, fetched_at=fetched_at, error="Colab CLI not found")
 
         try:
-            proc = self._invoke([colab_exe, "usage"], label="usage")
+            proc = self._invoke([colab_exe, "usage"], label="usage", timeout_sec=15.0)
             out = (proc.stdout or proc.stderr or "").strip()
             if proc.returncode != 0:
                 info = ColabUsageInfo(
@@ -177,6 +177,7 @@ class ColabComicRunner:
         on_line: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
         heartbeat_interval_sec: float = 0.0,
+        timeout_sec: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
         if cancel_event is not None and cancel_event.is_set():
             raise ColabCancelledError("Job cancelled before step started")
@@ -225,17 +226,32 @@ class ColabComicRunner:
         lock = threading.Lock()
         timing = {"last_out": start_ts, "last_hb": start_ts}
         stop_bg = threading.Event()
+        timed_out = threading.Event()
+
+        def _terminate_and_kill() -> None:
+            try:
+                proc.terminate()
+            except OSError:
+                return
+            try:
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
 
         def _watcher_loop() -> None:
-            while not stop_bg.wait(0.5):
+            while not stop_bg.wait(0.25):
                 if cancel_event is not None and cancel_event.is_set():
-                    try:
-                        proc.terminate()
-                    except OSError:
-                        pass
+                    _terminate_and_kill()
+                    return
+                now = time.monotonic()
+                if timeout_sec is not None and (now - start_ts) >= timeout_sec:
+                    timed_out.set()
+                    _terminate_and_kill()
                     return
                 if heartbeat_interval_sec > 0 and on_line is not None:
-                    now = time.monotonic()
                     with lock:
                         silent = now - timing["last_out"]
                         since_hb = now - timing["last_hb"]
@@ -278,6 +294,10 @@ class ColabComicRunner:
 
         if cancel_event is not None and cancel_event.is_set():
             raise ColabCancelledError("Job cancelled during execution")
+        if timed_out.is_set():
+            return subprocess.CompletedProcess(
+                cmd, 124, "\n".join(tail), f"Command timed out after {timeout_sec}s"
+            )
 
         return subprocess.CompletedProcess(cmd, rc, "\n".join(tail), "")
 
@@ -316,7 +336,11 @@ class ColabComicRunner:
                         f"retrying {attempt + 1}/{retries} in {retry_wait_sec}s..."
                     )
                 if retry_wait_sec > 0:
-                    self._sleep(retry_wait_sec)
+                    if cancel_event is not None:
+                        if cancel_event.wait(retry_wait_sec):
+                            raise ColabCancelledError("Job cancelled during retry backoff")
+                    else:
+                        self._sleep(retry_wait_sec)
         assert last_err is not None
         raise last_err
 
@@ -624,7 +648,11 @@ class ColabComicRunner:
             )
         finally:
             try:
-                self._invoke([colab_exe, "stop", "-s", session_name], label="stop runtime")
+                self._invoke(
+                    [colab_exe, "stop", "-s", session_name],
+                    label="stop runtime",
+                    timeout_sec=20.0,
+                )
             except Exception as exc:  # pragma: no cover - defensive cleanup
                 _LOG.warning("Failed to stop Colab session %s: %s", session_name, exc)
             end_usage = self.get_usage(force_refresh=True)
