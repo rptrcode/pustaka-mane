@@ -22,7 +22,7 @@
 | Library | Medium | P0 | In progress | Library browsing, search, filters & Continue Reading | Search, status filter, grid/list view & progress bars shipped; format filters & Continue Reading shelf in Phase 1 |
 | Library | Medium | P1 | Planned | Shelves/Collections, Tags, Series grouping & Reading Status | Phase 1; Reading Status shipped; Shelves, Tags & Series grouping next |
 | Reader (Books) | High | P0 | Planned | Reflowable reader (`foliate-js`: EPUB, MOBI, AZW3, FB2) | Phase 2; paginated/scrolled, TOC, in-book search, CFI progress |
-| Reader (Docs) | Low | P0 | Done | Markdown (`.md`) & Plain Text (`.txt`) reader | Shipped early with Phase 0; `markdown-it` + `DOMPurify` + `highlight.js` + heading TOC + scroll progress sync |
+| Reader (Docs) | Low | P0 | Done | Markdown (`.md`), Mermaid (`.mmd`/`.mermaid`) & Plain Text (`.txt`) reader | Shipped with Phase 0; `markdown-it` + `DOMPurify` + `highlight.js` + lazy theme-aware `mermaid` + heading TOC + scroll progress sync |
 | Reader (UX) | Medium | P0 | Done | Shared reader themes & typography controls | Shipped with Markdown reader; Light/Sepia/Dark/OLED, Serif/Sans/Mono, font size, line height, width via `/api/settings` |
 | Reader (PDF) | High | P0 | Planned | PDF reader (`PDF.js`) | Phase 3; byte-range streaming, text layer, outline, zoom/fit modes |
 | Reader (Comics) | High | P0 | Planned | Server-streamed comic reader (`CBR`, `CBZ`, `CB7`) | Phase 3; on-demand page streaming, single/double/webtoon, LTR/RTL manga, prefetch |

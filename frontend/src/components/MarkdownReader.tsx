@@ -59,15 +59,30 @@ export function MarkdownReader({
   const [showToc, setShowToc] = useState(false);
   const [showControls, setShowControls] = useState(false);
   const [percent, setPercent] = useState<number>(book.progress_percent || 0);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const restoredRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
 
-  const { sanitizedHtml, headings } = useMemo(() => {
+  const { sanitizedHtml, headings, mermaidBlocks } = useMemo(() => {
     if (book.format === "txt") {
-      return { sanitizedHtml: "", headings: [] as TocHeading[] };
+      return {
+        sanitizedHtml: "",
+        headings: [] as TocHeading[],
+        mermaidBlocks: [] as string[],
+      };
+    }
+
+    if (book.format === "mermaid") {
+      return {
+        sanitizedHtml: '<div class="mermaid-diagram" data-mermaid-index="0">Rendering diagram…</div>',
+        headings: [] as TocHeading[],
+        mermaidBlocks: [content.trim()],
+      };
     }
 
     const body = stripFrontmatter(content);
+    const diagrams: string[] = [];
+
     const md = new MarkdownIt({
       html: false,
       linkify: true,
@@ -83,6 +98,21 @@ export function MarkdownReader({
         return `<pre class="hljs"><code>${md.utils.escapeHtml(str)}</code></pre>`;
       },
     });
+
+    const defaultFence = md.renderer.rules.fence;
+    md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+      const token = tokens[idx];
+      const info = token.info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+      if (info === "mermaid") {
+        const diagramIdx = diagrams.length;
+        diagrams.push(token.content.trim());
+        return `<div class="mermaid-diagram" data-mermaid-index="${diagramIdx}">Rendering diagram…</div>\n`;
+      }
+      if (defaultFence) {
+        return defaultFence(tokens, idx, options, env, self);
+      }
+      return self.renderToken(tokens, idx, options);
+    };
 
     const rawHtml = md.render(body);
     const cleanHtml = DOMPurify.sanitize(rawHtml);
@@ -111,8 +141,68 @@ export function MarkdownReader({
     return {
       sanitizedHtml: doc.body.innerHTML,
       headings: toc,
+      mermaidBlocks: diagrams,
     };
   }, [book.format, content]);
+
+  // Lazy-load and render Mermaid diagrams with active reader theme
+  useEffect(() => {
+    if (mermaidBlocks.length === 0 || !bodyRef.current) return;
+    let cancelled = false;
+    const container = bodyRef.current;
+
+    const mermaidTheme =
+      settings.theme === "dark" || settings.theme === "oled"
+        ? "dark"
+        : settings.theme === "sepia"
+          ? "neutral"
+          : "default";
+
+    void (async () => {
+      const { default: mermaid } = await import("mermaid");
+      if (cancelled) return;
+
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: "strict",
+        theme: mermaidTheme,
+      });
+
+      const slots = container.querySelectorAll<HTMLElement>("[data-mermaid-index]");
+      for (const slot of Array.from(slots)) {
+        if (cancelled) return;
+        const idx = Number(slot.dataset.mermaidIndex);
+        const source = mermaidBlocks[idx];
+        if (!source) continue;
+
+        try {
+          const renderId = `pm-mermaid-${book.id.slice(0, 8)}-${idx}-${Date.now()}`;
+          const { svg, bindFunctions } = await mermaid.render(renderId, source);
+          if (cancelled) return;
+          slot.classList.remove("mermaid-error");
+          slot.innerHTML = svg;
+          bindFunctions?.(slot);
+        } catch (err) {
+          if (cancelled) return;
+          slot.classList.add("mermaid-error");
+          slot.textContent = "";
+          const msg = document.createElement("div");
+          msg.className = "mermaid-error-title";
+          msg.textContent = `Mermaid render error: ${err instanceof Error ? err.message : "Invalid diagram syntax"}`;
+          const pre = document.createElement("pre");
+          const code = document.createElement("code");
+          code.textContent = source;
+          pre.appendChild(code);
+          slot.appendChild(msg);
+          slot.appendChild(pre);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [book.id, mermaidBlocks, settings.theme]);
 
   // Restore saved scroll ratio on initial load
   useEffect(() => {
@@ -256,6 +346,7 @@ export function MarkdownReader({
               <pre className="txt-body">{content}</pre>
             ) : (
               <div
+                ref={bodyRef}
                 className="markdown-body"
                 dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
               />

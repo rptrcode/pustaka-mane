@@ -118,7 +118,7 @@ export function LibraryView({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".md,.markdown,.mdown,.txt,text/markdown,text/plain"
+          accept=".md,.markdown,.mdown,.txt,.mmd,.mermaid,text/markdown,text/plain"
           multiple
           hidden
           onChange={(e) => {
@@ -140,8 +140,8 @@ export function LibraryView({
         onDrop={handleDrop}
       >
         <span style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>
-          Drag & drop <strong>.md</strong> or <strong>.txt</strong> files here to add them to your
-          library, or configure local folders in <code>config.yaml</code>.
+          Drag & drop <strong>.md</strong>, <strong>.txt</strong>, or <strong>.mmd</strong> files
+          here to add them to your library, or configure local folders in <code>config.yaml</code>.
         </span>
       </div>
 

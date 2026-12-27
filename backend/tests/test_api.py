@@ -151,6 +151,16 @@ def test_markdown_scan_upload_read_and_progress(tmp_path: Path) -> None:
         assert uploaded["title"] == "Uploaded Essay"
         assert uploaded["source_type"] == "uploaded"
 
+        # Upload a standalone mermaid file
+        mmd_up = client.post(
+            "/api/books/upload",
+            files={"file": ("flow.mmd", b"flowchart LR\n  A[Start] --> B[Done]\n", "text/plain")},
+        )
+        assert mmd_up.status_code == 201
+        mmd_doc = mmd_up.json()
+        assert mmd_doc["format"] == "mermaid"
+        assert mmd_doc["title"] == "flow"
+
         # Reject unsupported format cleanly
         bad_up = client.post(
             "/api/books/upload",

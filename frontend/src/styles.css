@@ -517,6 +517,33 @@ select {
   margin: 0;
 }
 
+.mermaid-diagram {
+  margin: 1.5em 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow-x: auto;
+  text-align: center;
+}
+
+.mermaid-diagram svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.mermaid-error {
+  text-align: left;
+  border-color: var(--danger);
+}
+
+.mermaid-error-title {
+  color: var(--danger);
+  font-size: 0.85em;
+  font-weight: 600;
+  margin-bottom: 0.5rem;
+}
+
 /* Settings & Controls */
 .control-group {
   margin-bottom: 1.15rem;

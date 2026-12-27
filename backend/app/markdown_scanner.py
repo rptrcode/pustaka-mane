@@ -18,6 +18,8 @@ SUPPORTED_TEXT_EXTENSIONS: dict[str, str] = {
     ".markdown": "md",
     ".mdown": "md",
     ".txt": "txt",
+    ".mmd": "mermaid",
+    ".mermaid": "mermaid",
 }
 
 FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
