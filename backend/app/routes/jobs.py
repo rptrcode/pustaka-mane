@@ -18,6 +18,7 @@ from ..schemas import (
     ColabJobType,
     ColabRetryJobRequest,
     ColabUsageResponse,
+    ColorizeMode,
 )
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"], dependencies=[Depends(require_auth)])
@@ -89,6 +90,7 @@ async def upload_and_process_colab(
     job_type: ColabJobType = Form(default="comic_colorize"),
     gpu: str | None = Form(default=None),
     allow_t4_fallback: bool | None = Form(default=None),
+    colorize_mode: ColorizeMode = Form(default="style"),
 ) -> ColabJobSummary:
     _ensure_colab_ready(request)
     if not file.filename:
@@ -128,6 +130,7 @@ async def upload_and_process_colab(
         job_type=job_type,
         gpu=gpu,
         allow_t4_fallback=allow_t4_fallback,
+        colorize_mode=colorize_mode,
     )
 
 
@@ -169,6 +172,7 @@ def process_existing_book_colab(
         job_type=req.job_type,
         gpu=req.gpu,
         allow_t4_fallback=req.allow_t4_fallback,
+        colorize_mode=req.colorize_mode,
     )
 
 
@@ -185,6 +189,7 @@ def retry_job(
             job_id,
             gpu=req.gpu,
             allow_t4_fallback=req.allow_t4_fallback,
+            colorize_mode=req.colorize_mode,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

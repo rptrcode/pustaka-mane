@@ -409,14 +409,46 @@ def test_colab_chunked_upload_and_download(tmp_path: Path) -> None:
     assert any("[download] Chunk" in line for line in logs)
 
 
-def test_colab_token_redaction_and_default_chunk_kb() -> None:
+def test_colab_token_redaction_and_default_chunk_kb(tmp_path: Path) -> None:
     from backend.app.colab_runner import redact_colab_tokens
 
-    assert ColabConfig().transfer_chunk_kb == 512
+    assert ColabConfig().transfer_chunk_kb == 0
     raw = "url: /api/contents/foo?authuser=0&colab-runtime-proxy-token=eyJhbGci.secret.sig (Caused by SSLError)"
     redacted = redact_colab_tokens(raw)
     assert "eyJhbGci" not in redacted
     assert "colab-runtime-proxy-token=[REDACTED]" in redacted
+
+    # Default (transfer_chunk_kb=0) uses direct upload/download with no prepare/reassemble exec calls
+    exec_inputs: list[str] = []
+    cbz_bytes = _make_sample_cbz_bytes()
+
+    def direct_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "exec":
+            exec_inputs.append(input_text or "")
+            return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
+        if cmd[1] == "download":
+            Path(cmd[-1]).write_bytes(cbz_bytes)
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    worker_script = tmp_path / "colorize_comic.py"
+    worker_script.write_text("# mock\n", encoding="utf-8")
+    in_file = tmp_path / "direct.cbz"
+    out_file = tmp_path / "direct_out.cbz"
+    in_file.write_bytes(cbz_bytes)
+
+    cfg = AppConfig(
+        colab=ColabConfig(enabled=True, cli_binary="colab", worker_script=str(worker_script)),
+        base_dir=tmp_path,
+    )
+    ColabComicRunner(cfg, cmd_runner=direct_cmd, sleep_fn=lambda _: None).colorize_comic(
+        input_path=in_file,
+        output_path=out_file,
+    )
+    assert len(exec_inputs) == 1
+    assert "PUSTAKA_DL_CHUNKS" not in exec_inputs[0]
+    assert "Reassembled" not in exec_inputs[0]
+    assert out_file.read_bytes() == cbz_bytes
 
 
 def test_colab_instant_cancel_during_retry_and_orphan_cancel(tmp_path: Path) -> None:
@@ -506,3 +538,151 @@ def test_colab_provision_timeout_triggers_stop_and_t4_fallback(tmp_path: Path) -
         # Defensive stop called after L4 timeout AND final stop after T4 run
         stop_calls = [c for c in calls if c[1] == "stop"]
         assert len(stop_calls) >= 2
+
+
+def test_colab_exec_code_streams_child_stdout_and_stderr_through_sys_stdout(tmp_path: Path) -> None:
+    import contextlib
+    import sys
+    from backend.app.colab_runner import build_colorize_exec_code
+
+    failing_worker = tmp_path / "failing_worker.py"
+    failing_worker.write_text(
+        "import sys\n"
+        "print('PUSTAKA_STAGE Booting worker...', flush=True)\n"
+        "print('Traceback: boom from stderr', file=sys.stderr, flush=True)\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+
+    code = build_colorize_exec_code(
+        str(failing_worker),
+        str(tmp_path / "in.cbr"),
+        str(tmp_path / "out.cbz"),
+    )
+    assert "subprocess.Popen" in code
+    assert "stdout=subprocess.PIPE" in code
+    assert "stderr=subprocess.STDOUT" in code
+
+    # Execute in-process with redirected sys.stdout (simulating IPython IOPub stream)
+    buf = io.StringIO()
+    exit_code: int | None = None
+    with contextlib.redirect_stdout(buf):
+        try:
+            exec(compile(code, "<colab_exec>", "exec"), {"__name__": "__main__"})
+        except SystemExit as exc:
+            exit_code = int(exc.code) if isinstance(exc.code, int) else 1
+
+    captured = buf.getvalue()
+    assert exit_code == 1
+    assert "PUSTAKA_STAGE Booting worker..." in captured
+    assert "Traceback: boom from stderr" in captured
+
+
+def test_colab_optional_debug_logs_written_and_redacted(tmp_path: Path) -> None:
+    cbz_bytes = _make_sample_cbz_bytes()
+
+    def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        sub = cmd[1]
+        if sub == "exec":
+            if "PUSTAKA_DL_CHUNKS" in (input_text or ""):
+                return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_DL_CHUNKS 0\n", "")
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                "PUSTAKA_STAGE Processing...\n"
+                "url?colab-runtime-proxy-token=supersecret123\n"
+                "PUSTAKA_PROGRESS 2 2 1\n",
+                "",
+            )
+        if sub == "download":
+            Path(cmd[-1]).write_bytes(cbz_bytes)
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    worker_script = tmp_path / "colorize_comic.py"
+    worker_script.write_text("# mock\n", encoding="utf-8")
+    in_file = tmp_path / "in.cbz"
+    in_file.write_bytes(cbz_bytes)
+
+    # 1. Default (debug_logs=False) writes no log files
+    cfg_off = AppConfig(
+        paths=PathsConfig(data_dir=str(tmp_path / "data_off"), upload_dir=str(tmp_path / "up_off")),
+        colab=ColabConfig(enabled=True, cli_binary="colab", worker_script=str(worker_script), debug_logs=False),
+        base_dir=tmp_path,
+    )
+    ColabComicRunner(cfg_off, cmd_runner=fake_cmd, sleep_fn=lambda _: None).colorize_comic(
+        input_path=in_file,
+        output_path=tmp_path / "out_off.cbz",
+    )
+    assert not (tmp_path / "data_off" / "logs" / "colab").exists()
+
+    # 2. Enabled (debug_logs=True) writes full redacted transcript
+    cfg_on = AppConfig(
+        paths=PathsConfig(data_dir=str(tmp_path / "data_on"), upload_dir=str(tmp_path / "up_on")),
+        colab=ColabConfig(enabled=True, cli_binary="colab", worker_script=str(worker_script), debug_logs=True),
+        base_dir=tmp_path,
+    )
+    logs: list[str] = []
+    ColabComicRunner(cfg_on, cmd_runner=fake_cmd, sleep_fn=lambda _: None).colorize_comic(
+        input_path=in_file,
+        output_path=tmp_path / "out_on.cbz",
+        on_log=logs.append,
+    )
+    log_dir = tmp_path / "data_on" / "logs" / "colab"
+    log_files = list(log_dir.glob("*.log"))
+    assert len(log_files) == 1
+    assert any("[debug] Full Colab log:" in line for line in logs)
+    content = log_files[0].read_text(encoding="utf-8")
+    assert "JOB START" in content
+    assert "CMD [colorize comic]:" in content
+    assert "PUSTAKA_STAGE Processing..." in content
+    assert "supersecret123" not in content
+    assert "colab-runtime-proxy-token=[REDACTED]" in content
+    assert "JOB COMPLETE" in content
+
+
+def test_colorize_painted_composite_preserves_ink_margins_and_paints_panel_interiors() -> None:
+    import sys
+
+    from backend.app.colab_runner import build_colorize_exec_code
+
+    colab_dir = str(Path(__file__).resolve().parents[2] / "colab")
+    if colab_dir not in sys.path:
+        sys.path.insert(0, colab_dir)
+    import colorize_comic  # type: ignore[import-not-found]
+
+    assert colorize_comic.round_to_multiple(1263, 32, 256, 576) == 576
+    assert colorize_comic.round_to_multiple(1233, 8, 512, 768) == 768
+
+    # Build a 80x80 grayscale page:
+    # - Outer 8px white margin (border-connected)
+    # - Black panel border at x/y in [8..11] and [68..71]
+    # - Pure white interior inside the panel [12..67]
+    orig = Image.new("L", (80, 80), color=254)
+    for y in range(8, 72):
+        for x in range(8, 72):
+            if x < 12 or x >= 68 or y < 12 or y >= 68:
+                orig.putpixel((x, y), 5)  # black panel ink
+
+    # Painted watercolor output (warm ochre/blue) at lower res
+    fake_painted = Image.new("RGB", (40, 40), color=(210, 120, 75))
+    out = colorize_comic.composite_painted_with_ink(orig, fake_painted, keep_margins=True)
+
+    assert out.size == (80, 80)
+    # Outer white margin stays clean white
+    mr, mg, mb = out.getpixel((2, 2))
+    assert mr >= 245 and mg >= 245 and mb >= 245
+
+    # Black panel ink stays dark neutral
+    ir, ig, ib = out.getpixel((10, 40))
+    assert ir <= 12 and ig <= 12 and ib <= 12
+
+    # White interior inside panel receives full painted watercolor color & luminance
+    pr, pg, pb = out.getpixel((40, 40))
+    assert pr > 180 and pg < 150 and pb < 110
+
+    # Exec code propagates --mode style / --mode fast
+    style_code = build_colorize_exec_code("/s.py", "/in.cbr", "/out.cbz", colorize_mode="style")
+    fast_code = build_colorize_exec_code("/s.py", "/in.cbr", "/out.cbz", colorize_mode="fast")
+    assert "'--mode', 'style'" in style_code
+    assert "'--mode', 'fast'" in fast_code

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ColabGpuMode, ColabJobSummary, ColabUsageResponse } from "../types";
+import type { ColabGpuMode, ColabJobSummary, ColabUsageResponse, ColorizeMode } from "../types";
 
 interface JobsDrawerProps {
   jobs: ColabJobSummary[];
@@ -9,6 +9,8 @@ interface JobsDrawerProps {
   onRefreshUsage: () => Promise<void>;
   gpuMode: ColabGpuMode;
   onGpuModeChange: (mode: ColabGpuMode) => void;
+  colorizeMode: ColorizeMode;
+  onColorizeModeChange: (mode: ColorizeMode) => void;
   onClose: () => void;
   onUploadForColab: (files: FileList | File[]) => Promise<void>;
   onCancelJob: (jobId: string) => Promise<void>;
@@ -22,6 +24,19 @@ const GPU_MODE_OPTIONS: { value: ColabGpuMode; label: string; desc: string }[] =
   { value: "l4_only", label: "L4 only", desc: "Keep at L4 (5 retries)" },
   { value: "l4_t4", label: "L4 → T4", desc: "Try L4, fallback to T4" },
   { value: "t4_only", label: "T4 direct", desc: "Use T4 directly" },
+];
+
+const COLORIZE_MODE_OPTIONS: { value: ColorizeMode; label: string; desc: string }[] = [
+  {
+    value: "style",
+    label: "Style-Matched (Watercolor)",
+    desc: "ControlNet + IP-Adapter matched to comic's own color pages (~3-4s/page)",
+  },
+  {
+    value: "fast",
+    label: "Fast (MangaColorV2)",
+    desc: "Fast U-Net colorization (~0.5s/page)",
+  },
 ];
 
 function formatJobTime(iso: string): string {
@@ -61,6 +76,8 @@ export function JobsDrawer({
   onRefreshUsage,
   gpuMode,
   onGpuModeChange,
+  colorizeMode,
+  onColorizeModeChange,
   onClose,
   onUploadForColab,
   onCancelJob,
@@ -212,6 +229,33 @@ export function JobsDrawer({
                   style={{ padding: "0.32rem 0.5rem", fontSize: "0.8rem" }}
                   title={opt.desc}
                   onClick={() => onGpuModeChange(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ width: "100%" }}>
+            <div
+              style={{
+                fontSize: "0.78rem",
+                fontWeight: 600,
+                color: "var(--text-muted)",
+                marginBottom: "0.35rem",
+              }}
+            >
+              Colorization Engine
+            </div>
+            <div className="segmented">
+              {COLORIZE_MODE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`btn ${colorizeMode === opt.value ? "btn-active" : ""}`}
+                  style={{ padding: "0.32rem 0.5rem", fontSize: "0.78rem" }}
+                  title={opt.desc}
+                  onClick={() => onColorizeModeChange(opt.value)}
                 >
                   {opt.label}
                 </button>

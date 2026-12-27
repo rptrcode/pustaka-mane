@@ -9,6 +9,7 @@ export type ComicDirection = "ltr" | "rtl";
 export type ComicFit = "fit-height" | "fit-width" | "original";
 export type ReadingStatus = "unread" | "reading" | "finished";
 export type ColabJobType = "comic_colorize";
+export type ColorizeMode = "style" | "fast";
 export type ColabGpuMode = "l4_only" | "l4_t4" | "t4_only";
 export type ColabJobStatus =
   | "queued"
@@ -133,6 +134,7 @@ export interface ColabJobSummary {
   source_title: string;
   source_filename: string;
   job_type: ColabJobType;
+  colorize_mode: ColorizeMode;
   status: ColabJobStatus;
   gpu_requested: string;
   allow_t4_fallback: boolean;

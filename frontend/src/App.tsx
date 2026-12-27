@@ -17,6 +17,7 @@ import type {
   ColabGpuMode,
   ColabJobSummary,
   ColabUsageResponse,
+  ColorizeMode,
   HealthResponse,
   ReadingStatus,
 } from "./types";
@@ -62,6 +63,7 @@ export function App() {
   const [unreadJobCount, setUnreadJobCount] = useState(0);
   const [showJobsDrawer, setShowJobsDrawer] = useState(false);
   const [colabGpuMode, setColabGpuMode] = useState<ColabGpuMode>("l4_only");
+  const [colorizeMode, setColorizeMode] = useState<ColorizeMode>("style");
   const [colabUsage, setColabUsage] = useState<ColabUsageResponse | null>(null);
   const [loadingColabUsage, setLoadingColabUsage] = useState(false);
   const [toast, setToast] = useState<{
@@ -378,7 +380,7 @@ export function App() {
   async function handleUploadForColab(files: FileList | File[]) {
     setError(null);
     setNotice(null);
-    const opts = gpuModeToOpts(colabGpuMode);
+    const opts = { ...gpuModeToOpts(colabGpuMode), colorize_mode: colorizeMode };
     let queued = 0;
     for (const file of Array.from(files)) {
       try {
@@ -401,7 +403,10 @@ export function App() {
   async function handleColorizeBook(book: BookSummary) {
     setError(null);
     try {
-      await api.startColabBookJob(book.id, gpuModeToOpts(colabGpuMode));
+      await api.startColabBookJob(book.id, {
+        ...gpuModeToOpts(colabGpuMode),
+        colorize_mode: colorizeMode,
+      });
       showToast(
         `Queued "${book.title}" for Colab ${gpuModeLabel(colabGpuMode)} colorization.`,
         "info",
@@ -417,7 +422,7 @@ export function App() {
 
   async function handleRetryJob(jobId: string, mode: ColabGpuMode) {
     try {
-      await api.retryJob(jobId, gpuModeToOpts(mode));
+      await api.retryJob(jobId, { ...gpuModeToOpts(mode), colorize_mode: colorizeMode });
       showToast(`Retrying job on Colab ${gpuModeLabel(mode)}.`, "info");
       await loadJobs();
     } catch (err) {
@@ -653,6 +658,8 @@ export function App() {
           onRefreshUsage={() => loadColabUsage(true)}
           gpuMode={colabGpuMode}
           onGpuModeChange={setColabGpuMode}
+          colorizeMode={colorizeMode}
+          onColorizeModeChange={setColorizeMode}
           onClose={() => setShowJobsDrawer(false)}
           onUploadForColab={handleUploadForColab}
           onCancelJob={handleCancelJob}

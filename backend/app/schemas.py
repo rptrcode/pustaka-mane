@@ -16,6 +16,7 @@ ComicDirection = Literal["ltr", "rtl"]
 ComicFit = Literal["fit-height", "fit-width", "original"]
 ReadingStatus = Literal["unread", "reading", "finished"]
 ColabJobType = Literal["comic_colorize"]
+ColorizeMode = Literal["style", "fast"]
 ColabJobStatus = Literal[
     "queued",
     "provisioning",
@@ -143,11 +144,13 @@ class ColabBookJobRequest(BaseModel):
     job_type: ColabJobType = "comic_colorize"
     gpu: str | None = None
     allow_t4_fallback: bool | None = None
+    colorize_mode: ColorizeMode = "style"
 
 
 class ColabRetryJobRequest(BaseModel):
     gpu: str | None = None
     allow_t4_fallback: bool | None = None
+    colorize_mode: ColorizeMode | None = None
 
 
 class ColabJobSummary(BaseModel):
@@ -156,6 +159,7 @@ class ColabJobSummary(BaseModel):
     source_title: str
     source_filename: str
     job_type: ColabJobType
+    colorize_mode: ColorizeMode = "style"
     status: ColabJobStatus
     gpu_requested: str
     allow_t4_fallback: bool = False

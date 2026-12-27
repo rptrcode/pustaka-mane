@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS processing_jobs (
     source_filename TEXT NOT NULL,
     source_path TEXT NOT NULL,
     job_type TEXT NOT NULL DEFAULT 'comic_colorize',
+    colorize_mode TEXT NOT NULL DEFAULT 'style',
     status TEXT NOT NULL DEFAULT 'queued'
         CHECK(status IN ('queued','provisioning','uploading','running','downloading','completed','failed','cancelled')),
     gpu_requested TEXT NOT NULL DEFAULT 'L4',

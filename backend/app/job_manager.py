@@ -14,7 +14,7 @@ from .colab_runner import ColabCancelledError, ColabComicRunner
 from .config import AppConfig
 from .db import Database, utc_now_iso
 from .scanner import index_single_file
-from .schemas import ColabJobSummary, ColabJobType
+from .schemas import ColabJobSummary, ColabJobType, ColorizeMode
 
 _LOG = logging.getLogger(__name__)
 SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._ -]+")
@@ -67,6 +67,7 @@ def _row_to_job_summary(row: sqlite3.Row) -> ColabJobSummary:
         source_title=str(row["source_title"]),
         source_filename=str(row["source_filename"]),
         job_type=row["job_type"],
+        colorize_mode=row["colorize_mode"] if "colorize_mode" in row.keys() else "style",
         status=row["status"],
         gpu_requested=str(row["gpu_requested"]),
         allow_t4_fallback=bool(row["allow_t4_fallback"]),
@@ -157,6 +158,7 @@ class ColabJobManager:
         job_type: ColabJobType = "comic_colorize",
         gpu: str | None = None,
         allow_t4_fallback: bool | None = None,
+        colorize_mode: ColorizeMode = "style",
     ) -> ColabJobSummary:
         job_id = str(uuid.uuid4())
         now = utc_now_iso()
@@ -168,6 +170,7 @@ class ColabJobManager:
         )
         if gpu_req == "T4":
             eff_fallback = False
+        eff_mode: ColorizeMode = "fast" if colorize_mode == "fast" else "style"
         gpu_label = f"{gpu_req} (T4 fallback)" if eff_fallback else gpu_req
 
         with self._db.connect() as conn:
@@ -175,9 +178,9 @@ class ColabJobManager:
                 """
                 INSERT INTO processing_jobs (
                     id, book_id, source_title, source_filename, source_path,
-                    job_type, status, gpu_requested, allow_t4_fallback, progress_percent,
+                    job_type, colorize_mode, status, gpu_requested, allow_t4_fallback, progress_percent,
                     stage_message, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, 0.0, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 0.0, ?, ?)
                 """,
                 (
                     job_id,
@@ -186,9 +189,10 @@ class ColabJobManager:
                     source_path.name,
                     str(source_path),
                     job_type,
+                    eff_mode,
                     gpu_req,
                     1 if eff_fallback else 0,
-                    f"Queued for Colab {gpu_label} GPU",
+                    f"Queued for Colab {gpu_label} GPU ({eff_mode})",
                     now,
                 ),
             )
@@ -204,6 +208,7 @@ class ColabJobManager:
         *,
         gpu: str | None = None,
         allow_t4_fallback: bool | None = None,
+        colorize_mode: ColorizeMode | None = None,
     ) -> ColabJobSummary | None:
         with self._db.connect() as conn:
             row = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
@@ -222,6 +227,8 @@ class ColabJobManager:
         )
         if next_gpu == "T4":
             next_fallback = False
+        prev_mode = str(row["colorize_mode"]) if "colorize_mode" in row.keys() else "style"
+        next_mode: ColorizeMode = "fast" if (colorize_mode or prev_mode) == "fast" else "style"
         gpu_label = f"{next_gpu} (T4 fallback)" if next_fallback else next_gpu
 
         with self._db.connect() as conn:
@@ -231,6 +238,7 @@ class ColabJobManager:
                 SET status = 'queued',
                     gpu_requested = ?,
                     allow_t4_fallback = ?,
+                    colorize_mode = ?,
                     gpu_used = NULL,
                     progress_percent = 0.0,
                     stage_message = ?,
@@ -249,7 +257,8 @@ class ColabJobManager:
                 (
                     next_gpu,
                     1 if next_fallback else 0,
-                    f"Retrying on Colab {gpu_label} GPU...",
+                    next_mode,
+                    f"Retrying on Colab {gpu_label} GPU ({next_mode})...",
                     job_id,
                 ),
             )
@@ -409,11 +418,13 @@ class ColabJobManager:
             if out_path.exists():
                 out_path = upload_dir / f"{safe_stem} [Colorized]-{uuid.uuid4().hex[:6]}.cbz"
 
+            eff_mode = str(row["colorize_mode"]) if "colorize_mode" in row.keys() else "style"
             result = self._runner.colorize_comic(
                 input_path=source_path,
                 output_path=out_path,
                 gpu=str(row["gpu_requested"]),
                 allow_t4_fallback=bool(row["allow_t4_fallback"]),
+                colorize_mode=eff_mode,
                 on_status=_on_status,
                 on_progress=_on_progress,
                 on_log=_append_log,
