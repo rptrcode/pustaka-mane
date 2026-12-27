@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { useAutoHideChrome } from "../hooks/useAutoHideChrome";
 import { useFullscreen } from "../hooks/useFullscreen";
 import type {
   AppSettings,
@@ -50,6 +51,9 @@ export function ComicReader({
   const [showControls, setShowControls] = useState(false);
   const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
     useFullscreen();
+  const { chromeVisible, reveal, toggle, barHoverProps } = useAutoHideChrome({
+    pinned: showControls,
+  });
 
   const saveTimerRef = useRef<number | null>(null);
   const webtoonRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -187,8 +191,13 @@ export function ComicReader({
   return (
     <div className="foliate-shell">
       <div className="reader-progress-bar" style={{ width: `${percent}%` }} />
+      <div className="chrome-reveal-top" onPointerEnter={reveal} />
+      <div className="chrome-reveal-bottom" onPointerEnter={reveal} />
 
-      <div className="topbar">
+      <div
+        className={`topbar reader-topbar ${chromeVisible ? "" : "chrome-hidden"}`}
+        {...barHoverProps}
+      >
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", minWidth: 0 }}>
           <button
             type="button"
@@ -244,7 +253,7 @@ export function ComicReader({
           {error && <div className="foliate-overlay error">{error}</div>}
 
           {!loading && !error && settings.comic_layout === "webtoon" && (
-            <div className="comic-webtoon-strip">
+            <div className="comic-webtoon-strip" onClick={toggle}>
               {pages.map((p) => (
                 <div
                   key={p.index}
@@ -266,7 +275,12 @@ export function ComicReader({
               className={`comic-spread ${settings.comic_layout === "double" ? "comic-spread-double" : ""}`}
               onClick={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
-                const clickedLeft = e.clientX - rect.left < rect.width / 2;
+                const relX = (e.clientX - rect.left) / rect.width;
+                if (relX >= 0.33 && relX <= 0.67) {
+                  toggle();
+                  return;
+                }
+                const clickedLeft = relX < 0.33;
                 if (settings.comic_direction === "rtl") {
                   if (clickedLeft) goForward();
                   else goBackward();
@@ -355,7 +369,10 @@ export function ComicReader({
         )}
       </div>
 
-      <footer className="foliate-footer">
+      <footer
+        className={`foliate-footer reader-footer ${chromeVisible ? "" : "chrome-hidden"}`}
+        {...barHoverProps}
+      >
         <button
           type="button"
           className="btn"

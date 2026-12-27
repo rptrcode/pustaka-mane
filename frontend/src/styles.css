@@ -374,6 +374,65 @@ select {
   transition: width 0.15s ease;
 }
 
+.reader-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 35;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+  transform: translateY(0);
+  opacity: 1;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+}
+
+.reader-topbar.chrome-hidden {
+  transform: translateY(-100%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.reader-footer {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 35;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.08);
+  transform: translateY(0);
+  opacity: 1;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+}
+
+.reader-footer.chrome-hidden {
+  transform: translateY(100%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chrome-reveal-top,
+.chrome-reveal-bottom {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 18px;
+  z-index: 34;
+}
+
+.chrome-reveal-top {
+  top: 0;
+}
+
+.chrome-reveal-bottom {
+  bottom: 0;
+}
+
 .reader-layout {
   display: flex;
   position: relative;
@@ -452,7 +511,7 @@ select {
 .reader-content-wrap {
   flex: 1;
   min-width: 0;
-  padding: 2rem 1.25rem 5rem;
+  padding: 4.75rem 1.25rem 5rem;
 }
 
 .reader-article {
@@ -798,7 +857,7 @@ select {
 }
 
 .comic-fit-fit-height .comic-page-img {
-  max-height: calc(100vh - 130px);
+  max-height: calc(100vh - 16px);
   max-width: 100%;
   width: auto;
   height: auto;

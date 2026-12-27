@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import MarkdownIt from "markdown-it";
+import { useAutoHideChrome } from "../hooks/useAutoHideChrome";
 import { useFullscreen } from "../hooks/useFullscreen";
 import type { AppSettings, BookSummary, FontFamily, ReaderTheme } from "../types";
 
@@ -62,6 +63,9 @@ export function MarkdownReader({
   const [percent, setPercent] = useState<number>(book.progress_percent || 0);
   const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
     useFullscreen();
+  const { chromeVisible, reveal, barHoverProps } = useAutoHideChrome({
+    pinned: showToc || showControls,
+  });
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const restoredRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
@@ -262,8 +266,12 @@ export function MarkdownReader({
   return (
     <>
       <div className="reader-progress-bar" style={{ width: `${percent}%` }} />
+      <div className="chrome-reveal-top" onPointerEnter={reveal} />
 
-      <div className="topbar">
+      <div
+        className={`topbar reader-topbar ${chromeVisible ? "" : "chrome-hidden"}`}
+        {...barHoverProps}
+      >
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", minWidth: 0 }}>
           <button
             type="button"

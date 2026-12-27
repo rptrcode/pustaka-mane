@@ -5,6 +5,7 @@ import type {
   FoliateViewElement,
 } from "foliate-js/view.js";
 import { api } from "../api";
+import { useAutoHideChrome } from "../hooks/useAutoHideChrome";
 import { useFullscreen } from "../hooks/useFullscreen";
 import type { AppSettings, BookSummary, FontFamily, ReaderTheme, ReadingMode } from "../types";
 
@@ -139,6 +140,11 @@ export function FoliateReader({
   const [showControls, setShowControls] = useState(false);
   const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
     useFullscreen();
+  const { chromeVisible, reveal, toggle, barHoverProps } = useAutoHideChrome({
+    pinned: showToc || showSearch || showControls,
+  });
+  const toggleRef = useRef(toggle);
+  toggleRef.current = toggle;
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -181,8 +187,18 @@ export function FoliateReader({
 
         applyCurrentAppearance(settingsRef.current);
 
-        view.addEventListener("load", () => {
+        view.addEventListener("load", (ev: Event) => {
           applyCurrentAppearance(settingsRef.current);
+          const doc = (ev as CustomEvent<{ doc?: Document }>).detail?.doc;
+          if (doc) {
+            doc.addEventListener("click", (clickEv) => {
+              const target = clickEv.target as HTMLElement | null;
+              if (target?.closest("a, button, input, summary")) return;
+              const sel = doc.getSelection?.();
+              if (sel && sel.toString().length > 0) return;
+              toggleRef.current();
+            });
+          }
         });
 
         view.addEventListener("relocate", (ev: Event) => {
@@ -309,8 +325,13 @@ export function FoliateReader({
   return (
     <div className="foliate-shell">
       <div className="reader-progress-bar" style={{ width: `${percent}%` }} />
+      <div className="chrome-reveal-top" onPointerEnter={reveal} />
+      <div className="chrome-reveal-bottom" onPointerEnter={reveal} />
 
-      <div className="topbar">
+      <div
+        className={`topbar reader-topbar ${chromeVisible ? "" : "chrome-hidden"}`}
+        {...barHoverProps}
+      >
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", minWidth: 0 }}>
           <button
             type="button"
@@ -598,7 +619,10 @@ export function FoliateReader({
         )}
       </div>
 
-      <footer className="foliate-footer">
+      <footer
+        className={`foliate-footer reader-footer ${chromeVisible ? "" : "chrome-hidden"}`}
+        {...barHoverProps}
+      >
         <button
           type="button"
           className="btn"

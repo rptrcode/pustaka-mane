@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import { useAutoHideChrome } from "../hooks/useAutoHideChrome";
 import { useFullscreen } from "../hooks/useFullscreen";
 import type { BookSummary } from "../types";
 
@@ -67,6 +68,9 @@ export function PdfReader({ book, onSaveProgress, onBack }: PdfReaderProps) {
   const [error, setError] = useState<string | null>(null);
   const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
     useFullscreen();
+  const { chromeVisible, reveal, barHoverProps } = useAutoHideChrome({
+    pinned: showOutline,
+  });
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -279,8 +283,13 @@ export function PdfReader({ book, onSaveProgress, onBack }: PdfReaderProps) {
   return (
     <div className="foliate-shell">
       <div className="reader-progress-bar" style={{ width: `${percent}%` }} />
+      <div className="chrome-reveal-top" onPointerEnter={reveal} />
+      <div className="chrome-reveal-bottom" onPointerEnter={reveal} />
 
-      <div className="topbar">
+      <div
+        className={`topbar reader-topbar ${chromeVisible ? "" : "chrome-hidden"}`}
+        {...barHoverProps}
+      >
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", minWidth: 0 }}>
           <button
             type="button"
@@ -392,7 +401,10 @@ export function PdfReader({ book, onSaveProgress, onBack }: PdfReaderProps) {
         </div>
       </div>
 
-      <footer className="foliate-footer">
+      <footer
+        className={`foliate-footer reader-footer ${chromeVisible ? "" : "chrome-hidden"}`}
+        {...barHoverProps}
+      >
         <button
           type="button"
           className="btn"
