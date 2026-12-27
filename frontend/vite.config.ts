@@ -9,8 +9,8 @@ export default defineConfig({
       registerType: "autoUpdate",
       includeAssets: ["icon.svg"],
       manifest: {
-        name: "Pustaka Mane",
-        short_name: "Pustaka Mane",
+        name: "ಪುಸ್ತಕ ಮನೆ",
+        short_name: "ಪುಸ್ತಕ ಮನೆ",
         description: "Self-hosted multi-format book, markdown, PDF, and comic reader",
         theme_color: "#2c5282",
         background_color: "#f8f3e8",

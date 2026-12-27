@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { t } from "./i18n";
 import { BookTrackerView } from "./components/BookTrackerView";
 import { ComicReader } from "./components/ComicReader";
 import { FoliateReader } from "./components/FoliateReader";
@@ -26,6 +27,7 @@ const FOLIATE_FORMATS = new Set(["epub", "mobi", "azw3", "fb2"]);
 const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
 
 const DEFAULT_SETTINGS: AppSettings = {
+  ui_language: "kn",
   theme: "sepia",
   font_family: "serif",
   font_size_px: 18,
@@ -82,9 +84,16 @@ export function App() {
     [],
   );
 
+  const lang = settings.ui_language ?? "kn";
+
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", settings.theme);
   }, [settings.theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.title = t(lang, "brandDocumentTitle");
+  }, [lang]);
 
   const loadLibrary = useCallback(
     async (q: string, status: ReadingStatus | "", format: string) => {
@@ -137,7 +146,7 @@ export function App() {
               window.Notification.permission === "granted" &&
               document.hidden
             ) {
-              new window.Notification("Pustaka Mane — Colab Ready", { body: msg });
+              new window.Notification(`${t(lang, "brandName")} — Colab Ready`, { body: msg });
             }
           } else {
             const msg = `Colab job failed for "${job.source_title}": ${job.error_message || "Unknown error"}`;
@@ -148,7 +157,7 @@ export function App() {
               window.Notification.permission === "granted" &&
               document.hidden
             ) {
-              new window.Notification("Pustaka Mane — Colab Failed", { body: msg });
+              new window.Notification(`${t(lang, "brandName")} — Colab Failed`, { body: msg });
             }
           }
         }
@@ -166,7 +175,7 @@ export function App() {
     } catch {
       // ignore transient polling errors
     }
-  }, [formatFilter, loadColabUsage, loadLibrary, searchQuery, showToast, statusFilter]);
+  }, [formatFilter, lang, loadColabUsage, loadLibrary, searchQuery, showToast, statusFilter]);
 
   const bootstrap = useCallback(async () => {
     try {
@@ -438,7 +447,7 @@ export function App() {
   if (auth && auth.auth_enabled && !auth.authenticated) {
     return (
       <div className="app-shell">
-        <LoginView onLogin={handleLogin} />
+        <LoginView lang={lang} onLogin={handleLogin} />
       </div>
     );
   }
@@ -447,59 +456,84 @@ export function App() {
     <div className="app-shell">
       {view !== "reader" && (
         <header className="topbar">
-          <button
-            type="button"
-            className="brand"
-            onClick={() => {
-              setView("library");
-              void loadLibrary(searchQuery, statusFilter, formatFilter);
-            }}
-          >
-            <img src="/icon.svg" alt="" />
-            <span>Pustaka Mane</span>
-          </button>
-
-          <div className="nav-actions">
+          <div className="topbar-row">
             <button
               type="button"
-              className={`btn ${showJobsDrawer ? "btn-active" : ""}`}
-              onClick={() => void handleOpenJobsDrawer()}
-              title="Colab GPU processing jobs & notifications"
-              style={{ position: "relative" }}
-            >
-              {activeJobCount > 0 ? `Colab (${activeJobCount} running)` : "Colab Jobs"}
-              {unreadJobCount > 0 && <span className="notif-dot">{unreadJobCount}</span>}
-            </button>
-            <button
-              type="button"
-              className={`btn ${view === "library" ? "btn-active" : ""}`}
+              className="brand"
               onClick={() => {
                 setView("library");
                 void loadLibrary(searchQuery, statusFilter, formatFilter);
               }}
             >
-              Library
+              <img src="/icon.svg" alt="" />
+              <span className="brand-wordmark">{t(lang, "brandName")}</span>
+            </button>
+
+            <div className="topbar-utils">
+              <button
+                type="button"
+                className={`btn btn-colab ${showJobsDrawer ? "btn-active" : ""}`}
+                onClick={() => void handleOpenJobsDrawer()}
+                title="Colab GPU processing jobs & notifications"
+                style={{ position: "relative" }}
+              >
+                <svg className="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                </svg>
+                <span className="util-btn-label">
+                  {activeJobCount > 0 ? `${t(lang, "navColabJobs")} (${activeJobCount})` : t(lang, "navColabJobs")}
+                </span>
+                {unreadJobCount > 0 && <span className="notif-dot">{unreadJobCount}</span>}
+                {unreadJobCount === 0 && activeJobCount > 0 && (
+                  <span className="notif-dot notif-dot-mobile">{activeJobCount}</span>
+                )}
+              </button>
+              {auth?.auth_enabled && (
+                <button type="button" className="btn" onClick={() => void handleLogout()}>
+                  {t(lang, "navLogout")}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <nav className="primary-nav" aria-label="Primary navigation">
+            <button
+              type="button"
+              className={`nav-pill ${view === "library" ? "btn-active" : ""}`}
+              onClick={() => {
+                setView("library");
+                void loadLibrary(searchQuery, statusFilter, formatFilter);
+              }}
+            >
+              <svg className="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+              </svg>
+              <span>{t(lang, "navLibrary")}</span>
             </button>
             <button
               type="button"
-              className={`btn ${view === "tracker" ? "btn-active" : ""}`}
+              className={`nav-pill ${view === "tracker" ? "btn-active" : ""}`}
               onClick={() => setView("tracker")}
             >
-              Book Tracker
+              <svg className="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M9 11l3 3L22 4" />
+                <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+              </svg>
+              <span>{t(lang, "navTracker")}</span>
             </button>
             <button
               type="button"
-              className={`btn ${view === "settings" ? "btn-active" : ""}`}
+              className={`nav-pill ${view === "settings" ? "btn-active" : ""}`}
               onClick={() => setView("settings")}
             >
-              Settings
+              <svg className="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+              </svg>
+              <span>{t(lang, "navSettings")}</span>
             </button>
-            {auth?.auth_enabled && (
-              <button type="button" className="btn" onClick={() => void handleLogout()}>
-                Logout
-              </button>
-            )}
-          </div>
+          </nav>
         </header>
       )}
 
@@ -591,7 +625,7 @@ export function App() {
           />
         )}
 
-      {view === "tracker" && <BookTrackerView />}
+      {view === "tracker" && <BookTrackerView lang={lang} />}
 
       {view === "settings" && (
         <SettingsView
@@ -633,7 +667,7 @@ export function App() {
                 void handleOpenBookById(id);
               }}
             >
-              Open
+              {t(lang, "openBtn")}
             </button>
           )}
           <button

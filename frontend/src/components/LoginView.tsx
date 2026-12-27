@@ -1,10 +1,13 @@
 import { useState, type FormEvent } from "react";
+import { t } from "../i18n";
+import type { UiLanguage } from "../types";
 
 interface LoginViewProps {
+  lang: UiLanguage;
   onLogin: (password: string) => Promise<void>;
 }
 
-export function LoginView({ onLogin }: LoginViewProps) {
+export function LoginView({ lang, onLogin }: LoginViewProps) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -26,15 +29,15 @@ export function LoginView({ onLogin }: LoginViewProps) {
     <div className="login-card">
       <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", marginBottom: "1rem" }}>
         <img src="/icon.svg" alt="" width={32} height={32} />
-        <h1 style={{ margin: 0, fontSize: "1.35rem" }}>Pustaka Mane</h1>
+        <h1 style={{ margin: 0, fontSize: "1.35rem" }}>{t(lang, "brandName")}</h1>
       </div>
       <p style={{ marginTop: 0, color: "var(--text-muted)", fontSize: "0.9rem" }}>
-        Enter your library password to continue.
+        {t(lang, "loginPrompt")}
       </p>
       {error && <div className="banner error">{error}</div>}
       <form onSubmit={handleSubmit}>
         <div className="control-group">
-          <label htmlFor="password">Password</label>
+          <label htmlFor="password">{t(lang, "loginPassword")}</label>
           <input
             id="password"
             type="password"
@@ -47,7 +50,7 @@ export function LoginView({ onLogin }: LoginViewProps) {
           />
         </div>
         <button className="btn btn-primary" style={{ width: "100%" }} disabled={busy}>
-          {busy ? "Signing in..." : "Sign in"}
+          {busy ? t(lang, "loginSigningIn") : t(lang, "loginSubmit")}
         </button>
       </form>
     </div>

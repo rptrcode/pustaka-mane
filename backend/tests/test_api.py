@@ -51,9 +51,11 @@ def test_health_and_settings(tmp_path: Path) -> None:
 
         settings_res = client.get("/api/settings")
         assert settings_res.status_code == 200
+        assert settings_res.json()["ui_language"] == "kn"
         assert settings_res.json()["theme"] == "sepia"
 
         updated = {
+            "ui_language": "en",
             "theme": "oled",
             "font_family": "sans",
             "font_size_px": 20,
@@ -388,9 +390,9 @@ def test_serves_built_pwa_bundle(tmp_path: Path) -> None:
     with client:
         index_res = client.get("/")
         assert index_res.status_code == 200
-        assert "Pustaka Mane" in index_res.text
+        assert "ಪುಸ್ತಕ ಮನೆ" in index_res.text
 
         manifest_res = client.get("/manifest.webmanifest")
         assert manifest_res.status_code == 200
-        assert "Pustaka Mane" in manifest_res.text
+        assert "ಪುಸ್ತಕ ಮನೆ" in manifest_res.text
 

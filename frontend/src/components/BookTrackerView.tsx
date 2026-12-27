@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
+import { t } from "../i18n";
 import type {
   BookNoteType,
   TrackedBook,
@@ -7,33 +8,12 @@ import type {
   TrackedBookPayload,
   TrackedBooksSummary,
   TrackedBookStatus,
+  UiLanguage,
 } from "../types";
 
-const STATUS_TABS: { value: TrackedBookStatus | "" | "lent"; label: string }[] = [
-  { value: "", label: "All" },
-  { value: "reading", label: "Reading" },
-  { value: "to_read", label: "To Read" },
-  { value: "finished", label: "Finished" },
-  { value: "wishlist", label: "Wishlist" },
-  { value: "paused", label: "Paused" },
-  { value: "dnf", label: "DNF" },
-  { value: "lent", label: "Lent Out" },
-];
-
-const STATUS_LABELS: Record<TrackedBookStatus, string> = {
-  wishlist: "Wishlist",
-  to_read: "To Read",
-  reading: "Reading",
-  finished: "Finished",
-  paused: "Paused",
-  dnf: "DNF",
-};
-
-const FORMAT_LABELS: Record<TrackedBookFormat, string> = {
-  physical: "Physical",
-  ebook: "Ebook",
-  audiobook: "Audiobook",
-};
+interface BookTrackerViewProps {
+  lang: UiLanguage;
+}
 
 interface BookFormState {
   title: string;
@@ -94,7 +74,32 @@ function bookToForm(book: TrackedBook): BookFormState {
   };
 }
 
-export function BookTrackerView() {
+export function BookTrackerView({ lang }: BookTrackerViewProps) {
+  const statusTabs: { value: TrackedBookStatus | "" | "lent"; label: string }[] = [
+    { value: "", label: t(lang, "statusAll") },
+    { value: "reading", label: t(lang, "trackerStatusReading") },
+    { value: "to_read", label: t(lang, "trackerStatusToRead") },
+    { value: "finished", label: t(lang, "trackerStatusFinished") },
+    { value: "wishlist", label: t(lang, "trackerStatusWishlist") },
+    { value: "paused", label: t(lang, "trackerStatusPaused") },
+    { value: "dnf", label: t(lang, "trackerStatusDnf") },
+    { value: "lent", label: t(lang, "trackerStatusLent") },
+  ];
+
+  const statusLabels: Record<TrackedBookStatus, string> = {
+    wishlist: t(lang, "trackerStatusWishlist"),
+    to_read: t(lang, "trackerStatusToRead"),
+    reading: t(lang, "trackerStatusReading"),
+    finished: t(lang, "trackerStatusFinished"),
+    paused: t(lang, "trackerStatusPaused"),
+    dnf: t(lang, "trackerStatusDnf"),
+  };
+
+  const formatLabels: Record<TrackedBookFormat, string> = {
+    physical: t(lang, "trackerFormatPhysical"),
+    ebook: t(lang, "trackerFormatEbook"),
+    audiobook: t(lang, "trackerFormatAudiobook"),
+  };
   const [books, setBooks] = useState<TrackedBook[]>([]);
   const [summary, setSummary] = useState<TrackedBooksSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -275,23 +280,23 @@ export function BookTrackerView() {
         <div className="tracker-stats-grid">
           <div className="tracker-stat-card">
             <div className="tracker-stat-value">{summary.total}</div>
-            <div className="tracker-stat-label">Tracked Books</div>
+            <div className="tracker-stat-label">{t(lang, "trackerTotal")}</div>
           </div>
           <div className="tracker-stat-card">
             <div className="tracker-stat-value">{summary.reading_now}</div>
-            <div className="tracker-stat-label">Reading Now</div>
+            <div className="tracker-stat-label">{t(lang, "trackerReadingNow")}</div>
           </div>
           <div className="tracker-stat-card">
             <div className="tracker-stat-value">{summary.finished_this_year}</div>
-            <div className="tracker-stat-label">Finished This Year</div>
+            <div className="tracker-stat-label">{t(lang, "trackerFinishedYear")}</div>
           </div>
           <div className="tracker-stat-card">
             <div className="tracker-stat-value">{summary.pages_read.toLocaleString()}</div>
-            <div className="tracker-stat-label">Pages Read</div>
+            <div className="tracker-stat-label">{t(lang, "trackerPagesRead")}</div>
           </div>
           <div className="tracker-stat-card">
             <div className="tracker-stat-value">{summary.lent_out}</div>
-            <div className="tracker-stat-label">Lent Out</div>
+            <div className="tracker-stat-label">{t(lang, "trackerLentOut")}</div>
           </div>
         </div>
       )}
@@ -300,7 +305,7 @@ export function BookTrackerView() {
         <input
           type="search"
           className="search-input"
-          placeholder="Search title, author, ISBN, shelf, tag..."
+          placeholder={t(lang, "trackerSearchPlaceholder")}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -311,19 +316,19 @@ export function BookTrackerView() {
           onChange={(e) => setFormatFilter(e.target.value as TrackedBookFormat | "")}
           aria-label="Filter by book format"
         >
-          <option value="">All formats</option>
-          <option value="physical">Physical</option>
-          <option value="ebook">Ebook</option>
-          <option value="audiobook">Audiobook</option>
+          <option value="">{t(lang, "allFormats")}</option>
+          <option value="physical">{formatLabels.physical}</option>
+          <option value="ebook">{formatLabels.ebook}</option>
+          <option value="audiobook">{formatLabels.audiobook}</option>
         </select>
 
         <button type="button" className="btn btn-primary" onClick={openNewForm}>
-          + Add Book
+          {t(lang, "trackerAddBook")}
         </button>
       </div>
 
-      <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", marginBottom: "1rem" }}>
-        {STATUS_TABS.map((tab) => (
+      <div className="filter-scroll-row" style={{ marginBottom: "1rem" }}>
+        {statusTabs.map((tab) => (
           <button
             key={tab.value || "all"}
             type="button"
@@ -338,7 +343,9 @@ export function BookTrackerView() {
       {showForm && (
         <form className="settings-card tracker-form" onSubmit={(e) => void handleSaveBook(e)}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.9rem" }}>
-            <h2 style={{ margin: 0 }}>{editingId ? "Edit Book" : "Add Book to Tracker"}</h2>
+            <h2 style={{ margin: 0 }}>
+              {editingId ? t(lang, "trackerEditBook") : t(lang, "trackerAddFormTitle")}
+            </h2>
             <button type="button" className="btn" onClick={() => setShowForm(false)}>
               ✕
             </button>
@@ -381,7 +388,7 @@ export function BookTrackerView() {
                 value={form.status}
                 onChange={(e) => setForm({ ...form, status: e.target.value as TrackedBookStatus })}
               >
-                {Object.entries(STATUS_LABELS).map(([k, label]) => (
+                {Object.entries(statusLabels).map(([k, label]) => (
                   <option key={k} value={k}>
                     {label}
                   </option>
@@ -516,10 +523,10 @@ export function BookTrackerView() {
       )}
 
       {loading ? (
-        <div className="empty-state">Loading tracked books...</div>
+        <div className="empty-state">{t(lang, "trackerLoading")}</div>
       ) : books.length === 0 ? (
         <div className="empty-state">
-          <p style={{ fontSize: "1.05rem", marginBottom: "0.4rem" }}>No tracked books match this filter.</p>
+          <p style={{ fontSize: "1.05rem", marginBottom: "0.4rem" }}>{t(lang, "trackerEmpty")}</p>
           <p style={{ fontSize: "0.9rem", margin: 0 }}>
             Click <strong>+ Add Book</strong> to track physical books, audiobooks, wishlists, lending, and reading notes.
           </p>
@@ -540,14 +547,14 @@ export function BookTrackerView() {
                   <div>
                     <h2 className="book-title" style={{ margin: 0 }}>{book.title}</h2>
                     <div className="book-author" style={{ marginTop: "0.2rem" }}>
-                      {[book.author, book.language, FORMAT_LABELS[book.format]]
+                      {[book.author, book.language, formatLabels[book.format]]
                         .filter(Boolean)
                         .join(" · ")}
                       {book.rating ? ` · ${"★".repeat(book.rating)}` : ""}
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", alignItems: "center" }}>
-                    <span className="badge">{STATUS_LABELS[book.status]}</span>
+                    <span className="badge">{statusLabels[book.status]}</span>
                     {book.lent_to && (
                       <span className="badge" style={{ borderColor: "var(--accent)", color: "var(--accent)" }}>
                         Lent to {book.lent_to}
@@ -580,7 +587,7 @@ export function BookTrackerView() {
                         style={{ padding: "0.2rem 0.5rem", fontSize: "0.78rem" }}
                         onClick={() => void handleMarkReturned(book)}
                       >
-                        Mark Returned
+                        {t(lang, "trackerMarkReturned")}
                       </button>
                     )}
                   </div>
@@ -618,8 +625,8 @@ export function BookTrackerView() {
                     }
                   >
                     {notesOpen
-                      ? "Hide Notes"
-                      : `Quotes & Notes (${book.notes.length})`}
+                      ? t(lang, "trackerHideNotes")
+                      : `${t(lang, "trackerQuotesNotes")} (${book.notes.length})`}
                   </button>
                   <button
                     type="button"
@@ -627,7 +634,7 @@ export function BookTrackerView() {
                     style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
                     onClick={() => openEditForm(book)}
                   >
-                    Edit
+                    {t(lang, "trackerEdit")}
                   </button>
                   <button
                     type="button"
@@ -635,7 +642,7 @@ export function BookTrackerView() {
                     style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
                     onClick={() => void handleDeleteBook(book)}
                   >
-                    Delete
+                    {t(lang, "trackerDelete")}
                   </button>
                 </div>
 

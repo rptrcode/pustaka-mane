@@ -1,4 +1,5 @@
 import { useRef, useState, type DragEvent } from "react";
+import { t } from "../i18n";
 import type { AppSettings, BookSummary, ReadingStatus } from "../types";
 
 interface LibraryViewProps {
@@ -25,25 +26,6 @@ interface LibraryViewProps {
 }
 
 const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
-
-const STATUS_OPTIONS: { value: ReadingStatus | ""; label: string }[] = [
-  { value: "", label: "All" },
-  { value: "unread", label: "Unread" },
-  { value: "reading", label: "Reading" },
-  { value: "finished", label: "Finished" },
-];
-
-const FORMAT_OPTIONS: { value: string; label: string }[] = [
-  { value: "", label: "All formats" },
-  { value: "epub", label: "EPUB" },
-  { value: "kindle", label: "MOBI / AZW3" },
-  { value: "fb2", label: "FB2" },
-  { value: "pdf", label: "PDF" },
-  { value: "comic", label: "Comics (CBR/CBZ/CB7)" },
-  { value: "md", label: "Markdown" },
-  { value: "mermaid", label: "Mermaid" },
-  { value: "txt", label: "TXT" },
-];
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -77,6 +59,26 @@ export function LibraryView({
   const colabInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const lang = settings.ui_language ?? "kn";
+
+  const statusOptions: { value: ReadingStatus | ""; label: string }[] = [
+    { value: "", label: t(lang, "statusAll") },
+    { value: "unread", label: t(lang, "statusUnread") },
+    { value: "reading", label: t(lang, "statusReading") },
+    { value: "finished", label: t(lang, "statusFinished") },
+  ];
+
+  const formatOptions: { value: string; label: string }[] = [
+    { value: "", label: t(lang, "allFormats") },
+    { value: "epub", label: "EPUB" },
+    { value: "kindle", label: "MOBI / AZW3" },
+    { value: "fb2", label: "FB2" },
+    { value: "pdf", label: "PDF" },
+    { value: "comic", label: "Comics (CBR/CBZ/CB7)" },
+    { value: "md", label: "Markdown" },
+    { value: "mermaid", label: "Mermaid" },
+    { value: "txt", label: "TXT" },
+  ];
 
   async function handleFiles(files: FileList | File[]) {
     if (!files.length) return;
@@ -120,30 +122,30 @@ export function LibraryView({
       {notice && <div className="banner">{notice}</div>}
       {error && <div className="banner error">{error}</div>}
 
-      <div className="toolbar">
+      <div className="toolbar library-toolbar">
         <input
           type="search"
           className="search-input"
-          placeholder="Search titles, authors, series..."
+          placeholder={t(lang, "searchLibraryPlaceholder")}
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
         />
 
         <select
-          className="btn"
+          className="btn library-format-select"
           value={formatFilter}
           onChange={(e) => onFormatFilterChange(e.target.value)}
           aria-label="Filter by format"
         >
-          {FORMAT_OPTIONS.map((opt) => (
+          {formatOptions.map((opt) => (
             <option key={opt.value || "all"} value={opt.value}>
               {opt.label}
             </option>
           ))}
         </select>
 
-        <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
-          {STATUS_OPTIONS.map((opt) => (
+        <div className="filter-scroll-row">
+          {statusOptions.map((opt) => (
             <button
               key={opt.value || "all"}
               type="button"
@@ -155,48 +157,50 @@ export function LibraryView({
           ))}
         </div>
 
-        <button type="button" className="btn" onClick={onToggleView}>
-          {settings.library_view === "grid" ? "List view" : "Grid view"}
-        </button>
+        <div className="toolbar-actions">
+          <button type="button" className="btn" onClick={onToggleView}>
+            {settings.library_view === "grid" ? t(lang, "listView") : t(lang, "gridView")}
+          </button>
 
-        <button type="button" className="btn" onClick={handleScan} disabled={busy}>
-          Rescan
-        </button>
+          <button type="button" className="btn" onClick={handleScan} disabled={busy}>
+            {t(lang, "rescan")}
+          </button>
 
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={busy}
-        >
-          Upload Book
-        </button>
-        {colabAvailable && (
-          <>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => colabInputRef.current?.click()}
-              disabled={busy}
-              title={`Upload comic (.cbz/.cbr/.cb7) to colorize B&W pages on Colab ${colabDefaultGpu} GPU`}
-            >
-              Upload → Colab {colabDefaultGpu}
-            </button>
-            <input
-              ref={colabInputRef}
-              type="file"
-              accept=".cbz,.cbr,.cb7"
-              multiple
-              hidden
-              onChange={(e) => {
-                if (e.target.files) {
-                  void handleColabFiles(e.target.files);
-                  e.target.value = "";
-                }
-              }}
-            />
-          </>
-        )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={busy}
+          >
+            {t(lang, "uploadBook")}
+          </button>
+          {colabAvailable && (
+            <>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => colabInputRef.current?.click()}
+                disabled={busy}
+                title={`Upload comic (.cbz/.cbr/.cb7) to colorize B&W pages on Colab ${colabDefaultGpu} GPU`}
+              >
+                Colab {colabDefaultGpu}
+              </button>
+              <input
+                ref={colabInputRef}
+                type="file"
+                accept=".cbz,.cbr,.cb7"
+                multiple
+                hidden
+                onChange={(e) => {
+                  if (e.target.files) {
+                    void handleColabFiles(e.target.files);
+                    e.target.value = "";
+                  }
+                }}
+              />
+            </>
+          )}
+        </div>
         <input
           ref={fileInputRef}
           type="file"
@@ -230,10 +234,10 @@ export function LibraryView({
       </div>
 
       {loading ? (
-        <div className="empty-state">Loading library...</div>
+        <div className="empty-state">{t(lang, "loadingLibrary")}</div>
       ) : books.length === 0 ? (
         <div className="empty-state">
-          <p style={{ fontSize: "1.05rem", marginBottom: "0.4rem" }}>No books found yet.</p>
+          <p style={{ fontSize: "1.05rem", marginBottom: "0.4rem" }}>{t(lang, "noBooksTitle")}</p>
           <p style={{ fontSize: "0.9rem", margin: 0 }}>
             Upload an EPUB, MOBI, AZW3, FB2, or Markdown file above, or point{" "}
             <code>paths.library_dirs</code> in <code>config.yaml</code> to your library folder and
@@ -299,7 +303,7 @@ export function LibraryView({
                     </span>
                     <span>
                       {book.status === "finished"
-                        ? "Finished"
+                        ? t(lang, "statusFinished")
                         : `${Math.round(book.progress_percent)}%`}
                     </span>
                   </div>
@@ -310,10 +314,14 @@ export function LibraryView({
                     />
                   </div>
                   <div
-                    className="book-meta"
+                    className="book-meta book-card-footer"
                     style={{ marginTop: "0.55rem", justifyContent: "space-between", gap: "0.4rem" }}
                   >
-                    <span>{book.source_type === "uploaded" ? "Uploaded" : "Library folder"}</span>
+                    <span className="book-source-label">
+                      {book.source_type === "uploaded"
+                        ? t(lang, "uploadedSource")
+                        : t(lang, "libraryFolderSource")}
+                    </span>
                     <div style={{ display: "flex", gap: "0.35rem" }}>
                       {colabAvailable && COMIC_FORMATS.has(book.format) && (
                         <button
@@ -326,7 +334,7 @@ export function LibraryView({
                             void onColorizeBook(book);
                           }}
                         >
-                          Colorize
+                          {t(lang, "colorizeBtn")}
                         </button>
                       )}
                       <button
@@ -344,7 +352,7 @@ export function LibraryView({
                           }
                         }}
                       >
-                        Remove
+                        {t(lang, "removeBtn")}
                       </button>
                     </div>
                   </div>

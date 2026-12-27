@@ -1,3 +1,4 @@
+export type UiLanguage = "kn" | "en";
 export type ReaderTheme = "light" | "sepia" | "dark" | "oled";
 export type FontFamily = "serif" | "sans" | "mono";
 export type LibraryViewMode = "grid" | "list";
@@ -19,6 +20,7 @@ export type ColabJobStatus =
   | "cancelled";
 
 export interface AppSettings {
+  ui_language: UiLanguage;
   theme: ReaderTheme;
   font_family: FontFamily;
   font_size_px: number;

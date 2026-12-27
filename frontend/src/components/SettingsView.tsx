@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type {
   AppSettings,
   ComicDirection,
@@ -8,6 +9,7 @@ import type {
   LibraryViewMode,
   ReaderTheme,
   ReadingMode,
+  UiLanguage,
 } from "../types";
 
 interface SettingsViewProps {
@@ -17,78 +19,107 @@ interface SettingsViewProps {
   onBack: () => void;
 }
 
-const THEMES: { value: ReaderTheme; label: string }[] = [
-  { value: "light", label: "Light" },
-  { value: "sepia", label: "Sepia" },
-  { value: "dark", label: "Dark" },
-  { value: "oled", label: "OLED" },
-];
-
-const FONTS: { value: FontFamily; label: string }[] = [
-  { value: "serif", label: "Serif" },
-  { value: "sans", label: "Sans" },
-  { value: "mono", label: "Mono" },
-];
-
-const READING_MODES: { value: ReadingMode; label: string }[] = [
-  { value: "paginated", label: "Paginated" },
-  { value: "scrolled", label: "Scrolled" },
-];
-
-const VIEWS: { value: LibraryViewMode; label: string }[] = [
-  { value: "grid", label: "Grid" },
-  { value: "list", label: "List" },
-];
-
-const COMIC_LAYOUTS: { value: ComicLayout; label: string }[] = [
-  { value: "single", label: "Single" },
-  { value: "double", label: "Double" },
-  { value: "webtoon", label: "Webtoon" },
-];
-
-const COMIC_DIRECTIONS: { value: ComicDirection; label: string }[] = [
-  { value: "ltr", label: "LTR" },
-  { value: "rtl", label: "RTL (Manga)" },
-];
-
-const COMIC_FITS: { value: ComicFit; label: string }[] = [
-  { value: "fit-height", label: "Fit Height" },
-  { value: "fit-width", label: "Fit Width" },
-  { value: "original", label: "Original" },
+const LANGUAGES: { value: UiLanguage; label: string }[] = [
+  { value: "kn", label: "ಕನ್ನಡ" },
+  { value: "en", label: "English" },
 ];
 
 export function SettingsView({ settings, health, onChange, onBack }: SettingsViewProps) {
+  const lang = settings.ui_language ?? "kn";
+
+  const themes: { value: ReaderTheme; label: string }[] = [
+    { value: "light", label: t(lang, "themeLight") },
+    { value: "sepia", label: t(lang, "themeSepia") },
+    { value: "dark", label: t(lang, "themeDark") },
+    { value: "oled", label: t(lang, "themeOled") },
+  ];
+
+  const fonts: { value: FontFamily; label: string }[] = [
+    { value: "serif", label: t(lang, "fontSerif") },
+    { value: "sans", label: t(lang, "fontSans") },
+    { value: "mono", label: t(lang, "fontMono") },
+  ];
+
+  const readingModes: { value: ReadingMode; label: string }[] = [
+    { value: "paginated", label: t(lang, "modePaginated") },
+    { value: "scrolled", label: t(lang, "modeScrolled") },
+  ];
+
+  const views: { value: LibraryViewMode; label: string }[] = [
+    { value: "grid", label: t(lang, "viewGrid") },
+    { value: "list", label: t(lang, "viewList") },
+  ];
+
+  const comicLayouts: { value: ComicLayout; label: string }[] = [
+    { value: "single", label: t(lang, "comicSingle") },
+    { value: "double", label: t(lang, "comicDouble") },
+    { value: "webtoon", label: t(lang, "comicWebtoon") },
+  ];
+
+  const comicDirections: { value: ComicDirection; label: string }[] = [
+    { value: "ltr", label: t(lang, "comicLtr") },
+    { value: "rtl", label: t(lang, "comicRtl") },
+  ];
+
+  const comicFits: { value: ComicFit; label: string }[] = [
+    { value: "fit-height", label: t(lang, "comicFitHeight") },
+    { value: "fit-width", label: t(lang, "comicFitWidth") },
+    { value: "original", label: t(lang, "comicOriginal") },
+  ];
+
   return (
     <div className="main-container" style={{ maxWidth: 720 }}>
       <div className="toolbar" style={{ justifyContent: "space-between" }}>
-        <h1 style={{ margin: 0, fontSize: "1.45rem" }}>Settings</h1>
+        <h1 style={{ margin: 0, fontSize: "1.45rem" }}>{t(lang, "settingsTitle")}</h1>
         <button className="btn" onClick={onBack}>
-          Back to Library
+          {t(lang, "backToLibrary")}
         </button>
       </div>
 
       <div className="settings-card">
-        <h2>Reader Appearance</h2>
-        <div className="control-group">
-          <label>Theme</label>
+        <h2>{t(lang, "languageSection")}</h2>
+        <div className="control-group" style={{ marginBottom: 0 }}>
+          <label>{t(lang, "uiLanguageLabel")}</label>
           <div className="segmented">
-            {THEMES.map((t) => (
+            {LANGUAGES.map((opt) => (
               <button
-                key={t.value}
+                key={opt.value}
                 type="button"
-                className={`btn ${settings.theme === t.value ? "btn-active" : ""}`}
-                onClick={() => onChange({ ...settings, theme: t.value })}
+                className={`btn ${lang === opt.value ? "btn-active" : ""}`}
+                onClick={() => onChange({ ...settings, ui_language: opt.value })}
               >
-                {t.label}
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <p style={{ margin: "0.55rem 0 0", fontSize: "0.82rem", color: "var(--text-muted)" }}>
+            {t(lang, "uiLanguageHint")}
+          </p>
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <h2>{t(lang, "readerAppearance")}</h2>
+        <div className="control-group">
+          <label>{t(lang, "themeLabel")}</label>
+          <div className="segmented">
+            {themes.map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                className={`btn ${settings.theme === item.value ? "btn-active" : ""}`}
+                onClick={() => onChange({ ...settings, theme: item.value })}
+              >
+                {item.label}
               </button>
             ))}
           </div>
         </div>
 
         <div className="control-group">
-          <label>Font Family</label>
+          <label>{t(lang, "fontFamilyLabel")}</label>
           <div className="segmented">
-            {FONTS.map((f) => (
+            {fonts.map((f) => (
               <button
                 key={f.value}
                 type="button"
@@ -103,7 +134,7 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
 
         <div className="control-group">
           <label>
-            <span>Font Size</span>
+            <span>{t(lang, "fontSizeLabel")}</span>
             <span>{settings.font_size_px}px</span>
           </label>
           <input
@@ -119,7 +150,7 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
 
         <div className="control-group">
           <label>
-            <span>Line Height</span>
+            <span>{t(lang, "lineHeightLabel")}</span>
             <span>{settings.line_height.toFixed(1)}</span>
           </label>
           <input
@@ -135,7 +166,7 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
 
         <div className="control-group">
           <label>
-            <span>Reading Width</span>
+            <span>{t(lang, "readingWidthLabel")}</span>
             <span>{settings.max_width_px}px</span>
           </label>
           <input
@@ -150,9 +181,9 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
         </div>
 
         <div className="control-group">
-          <label>Default Ebook Reading Mode</label>
+          <label>{t(lang, "readingModeLabel")}</label>
           <div className="segmented">
-            {READING_MODES.map((m) => (
+            {readingModes.map((m) => (
               <button
                 key={m.value}
                 type="button"
@@ -166,9 +197,9 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
         </div>
 
         <div className="control-group" style={{ marginBottom: 0 }}>
-          <label>Default Library View</label>
+          <label>{t(lang, "libraryViewLabel")}</label>
           <div className="segmented">
-            {VIEWS.map((v) => (
+            {views.map((v) => (
               <button
                 key={v.value}
                 type="button"
@@ -183,11 +214,11 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
       </div>
 
       <div className="settings-card">
-        <h2>Comic & Manga Defaults</h2>
+        <h2>{t(lang, "comicDefaults")}</h2>
         <div className="control-group">
-          <label>Default Layout</label>
+          <label>{t(lang, "comicLayoutLabel")}</label>
           <div className="segmented">
-            {COMIC_LAYOUTS.map((l) => (
+            {comicLayouts.map((l) => (
               <button
                 key={l.value}
                 type="button"
@@ -201,9 +232,9 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
         </div>
 
         <div className="control-group">
-          <label>Default Direction</label>
+          <label>{t(lang, "comicDirectionLabel")}</label>
           <div className="segmented">
-            {COMIC_DIRECTIONS.map((d) => (
+            {comicDirections.map((d) => (
               <button
                 key={d.value}
                 type="button"
@@ -217,9 +248,9 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
         </div>
 
         <div className="control-group" style={{ marginBottom: 0 }}>
-          <label>Default Scaling</label>
+          <label>{t(lang, "comicScalingLabel")}</label>
           <div className="segmented">
-            {COMIC_FITS.map((f) => (
+            {comicFits.map((f) => (
               <button
                 key={f.value}
                 type="button"
@@ -235,7 +266,7 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
 
       {health && (
         <div className="settings-card">
-          <h2>Server Status & Capabilities</h2>
+          <h2>{t(lang, "serverStatus")}</h2>
           <div style={{ display: "grid", gap: "0.45rem", fontSize: "0.9rem" }}>
             <div>
               <strong>Version:</strong> {health.version}
