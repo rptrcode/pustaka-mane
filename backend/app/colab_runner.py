@@ -312,6 +312,8 @@ class ColabComicRunner:
         retries: int = 0,
         retry_wait_sec: int = 0,
         heartbeat_interval_sec: float = 0.0,
+        timeout_sec: float | None = None,
+        on_timeout: Callable[[], None] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         last_err: ColabRunnerError | None = None
         for attempt in range(max(0, retries) + 1):
@@ -322,9 +324,12 @@ class ColabComicRunner:
                 on_line=on_line,
                 cancel_event=cancel_event,
                 heartbeat_interval_sec=heartbeat_interval_sec,
+                timeout_sec=timeout_sec,
             )
             if proc.returncode == 0:
                 return proc
+            if proc.returncode == 124 and on_timeout is not None:
+                on_timeout()
             detail = redact_colab_tokens((proc.stderr or proc.stdout or "").strip())
             last_err = ColabRunnerError(
                 f"Colab command failed ({label}, exit {proc.returncode}): {detail[-400:]}"
@@ -557,6 +562,16 @@ class ColabComicRunner:
             on_log(format_usage_log_line("Start", start_usage))
 
         # 1. Provision GPU runtime
+        def _defensive_stop() -> None:
+            try:
+                self._invoke(
+                    [colab_exe, "stop", "-s", session_name],
+                    label="stop timed-out runtime",
+                    timeout_sec=15.0,
+                )
+            except Exception:
+                pass
+
         gpu_used: str | None = None
         last_err: Exception | None = None
         for idx, cand in enumerate(candidates):
@@ -571,6 +586,8 @@ class ColabComicRunner:
                     retries=cfg.provision_retries,
                     retry_wait_sec=cfg.provision_retry_wait_sec,
                     heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+                    timeout_sec=float(cfg.provision_timeout_sec),
+                    on_timeout=_defensive_stop,
                 )
                 gpu_used = cand
                 break

@@ -41,6 +41,7 @@ colab:
   allow_t4_fallback: false
   provision_retries: 5
   provision_retry_wait_sec: 60
+  provision_timeout_sec: 120
   upload_retries: 3
   upload_retry_wait_sec: 10
   transfer_chunk_kb: 512

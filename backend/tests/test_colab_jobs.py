@@ -466,3 +466,43 @@ def test_colab_instant_cancel_during_retry_and_orphan_cancel(tmp_path: Path) -> 
         res = client.post("/api/jobs/orphan-1/cancel")
         assert res.status_code == 200
         assert res.json()["status"] == "cancelled"
+
+
+def test_colab_provision_timeout_triggers_stop_and_t4_fallback(tmp_path: Path) -> None:
+    assert ColabConfig().provision_timeout_sec == 120
+    calls: list[list[str]] = []
+    cbz_bytes = _make_sample_cbz_bytes()
+
+    def timeout_l4_succeed_t4(
+        cmd: list[str], input_text: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        sub = cmd[1]
+        if sub == "new":
+            if "L4" in cmd:
+                return subprocess.CompletedProcess(cmd, 124, "", "Command timed out after 120s")
+            return subprocess.CompletedProcess(cmd, 0, "T4 ready", "")
+        if sub == "exec":
+            if "PUSTAKA_DL_CHUNKS" in (input_text or ""):
+                return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_DL_CHUNKS 0\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
+        if sub == "download":
+            Path(cmd[-1]).write_bytes(cbz_bytes)
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, lib_dir = _make_colab_client(tmp_path, timeout_l4_succeed_t4, allow_t4_fallback=True)
+    (lib_dir / "TimeoutTest.cbz").write_bytes(cbz_bytes)
+    with client:
+        client.post("/api/library/scan")
+        comic = client.get("/api/books").json()[0]
+        job = client.post(
+            f"/api/jobs/colab/books/{comic['id']}",
+            json={"gpu": "L4", "allow_t4_fallback": True},
+        ).json()
+        done = _wait_for_terminal_job(client, job["id"])
+        assert done["status"] == "completed"
+        assert done["gpu_used"] == "T4"
+        # Defensive stop called after L4 timeout AND final stop after T4 run
+        stop_calls = [c for c in calls if c[1] == "stop"]
+        assert len(stop_calls) >= 2

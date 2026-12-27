@@ -31,3 +31,11 @@ Format for each entry: **Symptoms → Root Cause → Fix → Prevention / Verifi
 - **Root Cause:** Three compounding issues in cancellation teardown: (1) `_watcher_loop` sent `SIGTERM` without escalating to `SIGKILL` when a subprocess blocked in a C-level TLS call, (2) `_run_checked` used uninterruptible `time.sleep(retry_wait_sec)`, (3) `colab stop` and `colab usage` in `finally:` had no timeout, and orphaned active rows without a live worker event were not transitioned to `cancelled`.
 - **Fix:** [colab_runner.py](backend/app/colab_runner.py) now escalates `SIGTERM` → 3s → `SIGKILL`, waits on `cancel_event.wait(retry_wait_sec)` for instant wake-up during retry backoff, and bounds `colab stop` (`20s`) and `colab usage` (`15s`). [job_manager.py](backend/app/job_manager.py) immediately marks orphaned active jobs `cancelled` if no live worker owns them.
 - **Prevention / Verification:** Covered by `test_colab_instant_cancel_during_retry_and_orphan_cancel` in [test_colab_jobs.py](backend/tests/test_colab_jobs.py).
+
+
+### Colab `provision L4` hangs indefinitely with heartbeat lines
+
+- **Symptoms:** Job console stays on `[colab hb] provision L4 | elapsed=4m+` with no output and never advances to retries or T4 fallback.
+- **Root Cause:** `colab new` calls `assign_runtime(...)` synchronously with no CLI timeout flag; if Colab stalls assigning an L4 runtime, the subprocess hangs forever.
+- **Fix:** Added `colab.provision_timeout_sec` (default `120`s) in [config.py](backend/app/config.py) and passed `timeout_sec` to `colab new` in [colab_runner.py](backend/app/colab_runner.py), running a defensive `colab stop` (`15s` timeout) on timeout before retrying or falling back to T4.
+- **Prevention / Verification:** Covered by `test_colab_provision_timeout_triggers_stop_and_t4_fallback` in [test_colab_jobs.py](backend/tests/test_colab_jobs.py).
