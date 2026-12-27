@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
+import { FoliateReader } from "./components/FoliateReader";
 import { LibraryView } from "./components/LibraryView";
 import { LoginView } from "./components/LoginView";
 import { MarkdownReader } from "./components/MarkdownReader";
@@ -14,12 +15,15 @@ import type {
 
 type ViewState = "library" | "reader" | "settings";
 
+const FOLIATE_FORMATS = new Set(["epub", "mobi", "azw3", "fb2"]);
+
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "sepia",
   font_family: "serif",
   font_size_px: 18,
   line_height: 1.7,
   max_width_px: 740,
+  reading_mode: "paginated",
   library_view: "grid",
 };
 
@@ -32,29 +36,32 @@ export function App() {
   const [loadingBooks, setLoadingBooks] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<ReadingStatus | "">("");
+  const [formatFilter, setFormatFilter] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [activeBook, setActiveBook] = useState<BookSummary | null>(null);
   const [activeContent, setActiveContent] = useState<string>("");
 
-  // Apply active theme to <html>
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", settings.theme);
   }, [settings.theme]);
 
-  const loadLibrary = useCallback(async (q: string, status: ReadingStatus | "") => {
-    setLoadingBooks(true);
-    setError(null);
-    try {
-      const list = await api.listBooks({ q, status });
-      setBooks(list);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load library");
-    } finally {
-      setLoadingBooks(false);
-    }
-  }, []);
+  const loadLibrary = useCallback(
+    async (q: string, status: ReadingStatus | "", format: string) => {
+      setLoadingBooks(true);
+      setError(null);
+      try {
+        const list = await api.listBooks({ q, status, format });
+        setBooks(list);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to load library");
+      } finally {
+        setLoadingBooks(false);
+      }
+    },
+    [],
+  );
 
   const bootstrap = useCallback(async () => {
     try {
@@ -64,7 +71,7 @@ export function App() {
       if (a.authenticated) {
         const s = await api.getSettings();
         setSettings(s);
-        await loadLibrary("", "");
+        await loadLibrary("", "", "");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to reach Pustaka Mane server");
@@ -79,17 +86,17 @@ export function App() {
   useEffect(() => {
     if (!auth?.authenticated) return;
     const timer = window.setTimeout(() => {
-      void loadLibrary(searchQuery, statusFilter);
+      void loadLibrary(searchQuery, statusFilter, formatFilter);
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [auth?.authenticated, searchQuery, statusFilter, loadLibrary]);
+  }, [auth?.authenticated, searchQuery, statusFilter, formatFilter, loadLibrary]);
 
   async function handleLogin(password: string) {
     const res = await api.login(password);
     setAuth(res);
     const s = await api.getSettings();
     setSettings(s);
-    await loadLibrary("", "");
+    await loadLibrary("", "", "");
   }
 
   async function handleLogout() {
@@ -111,16 +118,23 @@ export function App() {
     setError(null);
     setNotice(null);
     try {
-      const [fresh, text] = await Promise.all([api.getBook(book.id), api.getBookText(book.id)]);
-      setActiveBook(fresh);
-      setActiveContent(text);
-      setView("reader");
+      const fresh = await api.getBook(book.id);
+      if (FOLIATE_FORMATS.has(fresh.format)) {
+        setActiveBook(fresh);
+        setActiveContent("");
+        setView("reader");
+      } else {
+        const text = await api.getBookText(book.id);
+        setActiveBook(fresh);
+        setActiveContent(text);
+        setView("reader");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to open document");
     }
   }
 
-  const handleSaveProgress = useCallback(
+  const handleSaveScrollProgress = useCallback(
     (scrollRatio: number, percent: number) => {
       if (!activeBook) return;
       void api
@@ -130,7 +144,23 @@ export function App() {
           progress_percent: percent,
         })
         .catch(() => {
-          // ignore transient save errors while scrolling
+          // ignore transient save errors
+        });
+    },
+    [activeBook],
+  );
+
+  const handleSaveCfiProgress = useCallback(
+    (cfi: string, percent: number) => {
+      if (!activeBook) return;
+      void api
+        .updateProgress(activeBook.id, {
+          locator_type: "cfi",
+          locator_value: cfi,
+          progress_percent: percent,
+        })
+        .catch(() => {
+          // ignore transient save errors
         });
     },
     [activeBook],
@@ -149,8 +179,8 @@ export function App() {
       }
     }
     if (uploaded > 0) {
-      setNotice(`Added ${uploaded} document${uploaded === 1 ? "" : "s"} to your library.`);
-      await loadLibrary(searchQuery, statusFilter);
+      setNotice(`Added ${uploaded} item${uploaded === 1 ? "" : "s"} to your library.`);
+      await loadLibrary(searchQuery, statusFilter, formatFilter);
     }
   }
 
@@ -162,7 +192,7 @@ export function App() {
       setNotice(
         `Scan complete: ${result.added} added, ${result.updated} updated, ${result.removed} removed (${result.total_books} total).`,
       );
-      await loadLibrary(searchQuery, statusFilter);
+      await loadLibrary(searchQuery, statusFilter, formatFilter);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Library scan failed");
     }
@@ -174,9 +204,9 @@ export function App() {
     try {
       await api.deleteBook(book.id);
       setNotice(`Removed "${book.title}".`);
-      await loadLibrary(searchQuery, statusFilter);
+      await loadLibrary(searchQuery, statusFilter, formatFilter);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to remove document");
+      setError(err instanceof Error ? err.message : "Failed to remove book");
     }
   }
 
@@ -197,7 +227,7 @@ export function App() {
             className="brand"
             onClick={() => {
               setView("library");
-              void loadLibrary(searchQuery, statusFilter);
+              void loadLibrary(searchQuery, statusFilter, formatFilter);
             }}
           >
             <img src="/icon.svg" alt="" />
@@ -210,7 +240,7 @@ export function App() {
               className={`btn ${view === "library" ? "btn-active" : ""}`}
               onClick={() => {
                 setView("library");
-                void loadLibrary(searchQuery, statusFilter);
+                void loadLibrary(searchQuery, statusFilter, formatFilter);
               }}
             >
               Library
@@ -240,8 +270,10 @@ export function App() {
           error={error}
           searchQuery={searchQuery}
           statusFilter={statusFilter}
+          formatFilter={formatFilter}
           onSearchChange={setSearchQuery}
           onStatusFilterChange={setStatusFilter}
+          onFormatFilterChange={setFormatFilter}
           onToggleView={() =>
             handleSettingsChange({
               ...settings,
@@ -255,16 +287,29 @@ export function App() {
         />
       )}
 
-      {view === "reader" && activeBook && (
+      {view === "reader" && activeBook && FOLIATE_FORMATS.has(activeBook.format) && (
+        <FoliateReader
+          book={activeBook}
+          settings={settings}
+          onSettingsChange={handleSettingsChange}
+          onSaveProgress={handleSaveCfiProgress}
+          onBack={() => {
+            setView("library");
+            void loadLibrary(searchQuery, statusFilter, formatFilter);
+          }}
+        />
+      )}
+
+      {view === "reader" && activeBook && !FOLIATE_FORMATS.has(activeBook.format) && (
         <MarkdownReader
           book={activeBook}
           content={activeContent}
           settings={settings}
           onSettingsChange={handleSettingsChange}
-          onSaveProgress={handleSaveProgress}
+          onSaveProgress={handleSaveScrollProgress}
           onBack={() => {
             setView("library");
-            void loadLibrary(searchQuery, statusFilter);
+            void loadLibrary(searchQuery, statusFilter, formatFilter);
           }}
         />
       )}

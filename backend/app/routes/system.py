@@ -30,6 +30,11 @@ def health(request: Request) -> HealthResponse:
         capabilities=Capabilities(
             markdown=True,
             txt=True,
+            mermaid=True,
+            epub=True,
+            mobi=True,
+            azw3=True,
+            fb2=True,
             cbr_available=cbr_tool is not None,
             cbr_tool=cbr_tool,
         ),

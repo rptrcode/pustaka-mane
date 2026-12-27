@@ -1,4 +1,11 @@
-import type { AppSettings, FontFamily, HealthResponse, LibraryViewMode, ReaderTheme } from "../types";
+import type {
+  AppSettings,
+  FontFamily,
+  HealthResponse,
+  LibraryViewMode,
+  ReaderTheme,
+  ReadingMode,
+} from "../types";
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -18,6 +25,11 @@ const FONTS: { value: FontFamily; label: string }[] = [
   { value: "serif", label: "Serif" },
   { value: "sans", label: "Sans" },
   { value: "mono", label: "Mono" },
+];
+
+const READING_MODES: { value: ReadingMode; label: string }[] = [
+  { value: "paginated", label: "Paginated" },
+  { value: "scrolled", label: "Scrolled" },
 ];
 
 const VIEWS: { value: LibraryViewMode; label: string }[] = [
@@ -117,6 +129,22 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
           />
         </div>
 
+        <div className="control-group">
+          <label>Default Ebook Reading Mode</label>
+          <div className="segmented">
+            {READING_MODES.map((m) => (
+              <button
+                key={m.value}
+                type="button"
+                className={`btn ${settings.reading_mode === m.value ? "btn-active" : ""}`}
+                onClick={() => onChange({ ...settings, reading_mode: m.value })}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="control-group" style={{ marginBottom: 0 }}>
           <label>Default Library View</label>
           <div className="segmented">
@@ -145,7 +173,10 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
               <strong>Auth:</strong> {health.auth_enabled ? "Password enabled" : "Disabled (LAN/Local)"}
             </div>
             <div>
-              <strong>Markdown / TXT:</strong> Ready
+              <strong>Reflowable Ebooks:</strong> EPUB, MOBI, AZW3, FB2 (Ready)
+            </div>
+            <div>
+              <strong>Markdown / Mermaid / TXT:</strong> Ready
             </div>
             <div>
               <strong>CBR Comic Extractor:</strong>{" "}

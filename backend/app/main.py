@@ -11,8 +11,8 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import REPO_ROOT, AppConfig, load_config
 from .db import Database
-from .markdown_scanner import scan_library
 from .routes import books, system
+from .scanner import scan_library
 
 
 def create_app(config: AppConfig | None = None) -> FastAPI:

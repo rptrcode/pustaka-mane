@@ -9,8 +9,10 @@ interface LibraryViewProps {
   error: string | null;
   searchQuery: string;
   statusFilter: ReadingStatus | "";
+  formatFilter: string;
   onSearchChange: (q: string) => void;
   onStatusFilterChange: (status: ReadingStatus | "") => void;
+  onFormatFilterChange: (fmt: string) => void;
   onToggleView: () => void;
   onOpenBook: (book: BookSummary) => void;
   onUploadFiles: (files: FileList | File[]) => Promise<void>;
@@ -25,6 +27,22 @@ const STATUS_OPTIONS: { value: ReadingStatus | ""; label: string }[] = [
   { value: "finished", label: "Finished" },
 ];
 
+const FORMAT_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "All formats" },
+  { value: "epub", label: "EPUB" },
+  { value: "kindle", label: "MOBI / AZW3" },
+  { value: "fb2", label: "FB2" },
+  { value: "md", label: "Markdown" },
+  { value: "mermaid", label: "Mermaid" },
+  { value: "txt", label: "TXT" },
+];
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function LibraryView({
   books,
   settings,
@@ -33,8 +51,10 @@ export function LibraryView({
   error,
   searchQuery,
   statusFilter,
+  formatFilter,
   onSearchChange,
   onStatusFilterChange,
+  onFormatFilterChange,
   onToggleView,
   onOpenBook,
   onUploadFiles,
@@ -81,10 +101,23 @@ export function LibraryView({
         <input
           type="search"
           className="search-input"
-          placeholder="Search titles, authors, descriptions..."
+          placeholder="Search titles, authors, series..."
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
         />
+
+        <select
+          className="btn"
+          value={formatFilter}
+          onChange={(e) => onFormatFilterChange(e.target.value)}
+          aria-label="Filter by format"
+        >
+          {FORMAT_OPTIONS.map((opt) => (
+            <option key={opt.value || "all"} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
 
         <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
           {STATUS_OPTIONS.map((opt) => (
@@ -113,12 +146,12 @@ export function LibraryView({
           onClick={() => fileInputRef.current?.click()}
           disabled={busy}
         >
-          Upload .md
+          Upload Book
         </button>
         <input
           ref={fileInputRef}
           type="file"
-          accept=".md,.markdown,.mdown,.txt,.mmd,.mermaid,text/markdown,text/plain"
+          accept=".epub,.mobi,.azw3,.kf8,.fb2,.md,.markdown,.mdown,.txt,.mmd,.mermaid"
           multiple
           hidden
           onChange={(e) => {
@@ -140,8 +173,9 @@ export function LibraryView({
         onDrop={handleDrop}
       >
         <span style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>
-          Drag & drop <strong>.md</strong>, <strong>.txt</strong>, or <strong>.mmd</strong> files
-          here to add them to your library, or configure local folders in <code>config.yaml</code>.
+          Drag & drop <strong>.epub</strong>, <strong>.mobi</strong>, <strong>.azw3</strong>,{" "}
+          <strong>.fb2</strong>, <strong>.md</strong>, <strong>.mmd</strong>, or{" "}
+          <strong>.txt</strong> files here, or configure local folders in <code>config.yaml</code>.
         </span>
       </div>
 
@@ -149,10 +183,11 @@ export function LibraryView({
         <div className="empty-state">Loading library...</div>
       ) : books.length === 0 ? (
         <div className="empty-state">
-          <p style={{ fontSize: "1.05rem", marginBottom: "0.4rem" }}>No documents found yet.</p>
+          <p style={{ fontSize: "1.05rem", marginBottom: "0.4rem" }}>No books found yet.</p>
           <p style={{ fontSize: "0.9rem", margin: 0 }}>
-            Upload a Markdown file above or point <code>paths.library_dirs</code> in{" "}
-            <code>config.yaml</code> to your notes/books folder and click <strong>Rescan</strong>.
+            Upload an EPUB, MOBI, AZW3, FB2, or Markdown file above, or point{" "}
+            <code>paths.library_dirs</code> in <code>config.yaml</code> to your library folder and
+            click <strong>Rescan</strong>.
           </p>
         </div>
       ) : (
@@ -160,7 +195,7 @@ export function LibraryView({
           {books.map((book) => (
             <article
               key={book.id}
-              className="book-card"
+              className={`book-card ${settings.library_view === "list" ? "book-card-list" : ""}`}
               onClick={() => onOpenBook(book)}
               role="button"
               tabIndex={0}
@@ -171,54 +206,80 @@ export function LibraryView({
                 }
               }}
             >
-              <div>
-                <div className="book-card-header">
-                  <h2 className="book-title">{book.title}</h2>
-                  <span className="badge">{book.format}</span>
-                </div>
-                {book.author && <p className="book-author">{book.author}</p>}
-                {book.description && <p className="book-desc">{book.description}</p>}
+              <div className="book-cover-wrap">
+                {book.has_cover && book.cover_url ? (
+                  <img
+                    src={book.cover_url}
+                    alt={`${book.title} cover`}
+                    className="book-cover-img"
+                    loading="lazy"
+                  />
+                ) : (
+                  <div className="book-cover-placeholder">
+                    <span className="badge">{book.format}</span>
+                    <span className="book-cover-placeholder-title">{book.title}</span>
+                  </div>
+                )}
               </div>
 
-              <div>
-                <div className="book-meta" style={{ marginBottom: "0.4rem" }}>
-                  <span>
-                    {book.word_count.toLocaleString()} words · ~{book.estimated_read_minutes} min
-                  </span>
-                  <span>
-                    {book.status === "finished"
-                      ? "Finished"
-                      : `${Math.round(book.progress_percent)}%`}
-                  </span>
+              <div className="book-card-body">
+                <div>
+                  <div className="book-card-header">
+                    <h2 className="book-title">{book.title}</h2>
+                    <span className="badge">{book.format}</span>
+                  </div>
+                  {book.author && <p className="book-author">{book.author}</p>}
+                  {book.series_name && (
+                    <p className="book-author">
+                      {book.series_name}
+                      {book.series_index !== null ? ` #${book.series_index}` : ""}
+                    </p>
+                  )}
+                  {book.description && <p className="book-desc">{book.description}</p>}
                 </div>
-                <div className="progress-track">
+
+                <div>
+                  <div className="book-meta" style={{ marginBottom: "0.4rem" }}>
+                    <span>
+                      {book.word_count > 0
+                        ? `${book.word_count.toLocaleString()} words · ~${book.estimated_read_minutes} min`
+                        : formatFileSize(book.file_size)}
+                    </span>
+                    <span>
+                      {book.status === "finished"
+                        ? "Finished"
+                        : `${Math.round(book.progress_percent)}%`}
+                    </span>
+                  </div>
+                  <div className="progress-track">
+                    <div
+                      className="progress-fill"
+                      style={{ width: `${Math.min(100, Math.max(0, book.progress_percent))}%` }}
+                    />
+                  </div>
                   <div
-                    className="progress-fill"
-                    style={{ width: `${Math.min(100, Math.max(0, book.progress_percent))}%` }}
-                  />
-                </div>
-                <div
-                  className="book-meta"
-                  style={{ marginTop: "0.55rem", justifyContent: "space-between" }}
-                >
-                  <span>{book.source_type === "uploaded" ? "Uploaded" : "Library folder"}</span>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    style={{ padding: "0.2rem 0.5rem", fontSize: "0.78rem" }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const promptText =
-                        book.source_type === "uploaded"
-                          ? `Delete uploaded file "${book.title}"?`
-                          : `Remove "${book.title}" from the library index? (Original file on disk will NOT be deleted.)`;
-                      if (window.confirm(promptText)) {
-                        void onDeleteBook(book);
-                      }
-                    }}
+                    className="book-meta"
+                    style={{ marginTop: "0.55rem", justifyContent: "space-between" }}
                   >
-                    Remove
-                  </button>
+                    <span>{book.source_type === "uploaded" ? "Uploaded" : "Library folder"}</span>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      style={{ padding: "0.2rem 0.5rem", fontSize: "0.78rem" }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const promptText =
+                          book.source_type === "uploaded"
+                            ? `Delete uploaded file "${book.title}"?`
+                            : `Remove "${book.title}" from the library index? (Original file on disk will NOT be deleted.)`;
+                        if (window.confirm(promptText)) {
+                          void onDeleteBook(book);
+                        }
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
                 </div>
               </div>
             </article>

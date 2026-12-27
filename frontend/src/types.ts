@@ -1,6 +1,7 @@
 export type ReaderTheme = "light" | "sepia" | "dark" | "oled";
 export type FontFamily = "serif" | "sans" | "mono";
 export type LibraryViewMode = "grid" | "list";
+export type ReadingMode = "paginated" | "scrolled";
 export type ReadingStatus = "unread" | "reading" | "finished";
 
 export interface AppSettings {
@@ -9,12 +10,18 @@ export interface AppSettings {
   font_size_px: number;
   line_height: number;
   max_width_px: number;
+  reading_mode: ReadingMode;
   library_view: LibraryViewMode;
 }
 
 export interface Capabilities {
   markdown: boolean;
   txt: boolean;
+  mermaid: boolean;
+  epub: boolean;
+  mobi: boolean;
+  azw3: boolean;
+  fb2: boolean;
   cbr_available: boolean;
   cbr_tool: string | null;
 }
@@ -42,6 +49,11 @@ export interface BookSummary {
   file_size: number;
   word_count: number;
   estimated_read_minutes: number;
+  language: string;
+  series_name: string;
+  series_index: number | null;
+  has_cover: boolean;
+  cover_url: string | null;
   status: ReadingStatus;
   progress_percent: number;
   locator_type: string;

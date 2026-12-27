@@ -36,17 +36,17 @@
   - Uploading a book via PWA indexes it immediately and displays it in the library.
   - Creating/editing shelves, tags, and status persists across refreshes.
 
-### Phase 2: Reflowable (`foliate-js`) & Markdown/TXT Reader
+### Phase 2: Reflowable (`foliate-js`) & Markdown/TXT Reader (`Done`)
 - **Scope:**
-  - Unified `ReaderShell` and `ReaderAdapter` interface.
-  - `FoliateAdapter` for `EPUB`, `MOBI`, `AZW3/KF8`, and `FB2` (paginated & scrolled modes, TOC, in-book search, CFI progress tracking).
-  - `MarkdownAdapter` for `.md` and `.txt` (`markdown-it` + `DOMPurify` + code syntax highlighting + heading TOC + scroll progress).
-  - Shared Reader Controls: themes (`Light`, `Sepia`, `Dark`, `OLED`), font family/size, margins, line height — synced via `/api/settings`.
-  - Reading progress sync (`GET/PUT /api/books/{id}/progress`) with automatic "Continue Reading" shelf on home screen.
+  - Unified reader routing between `FoliateReader` and `MarkdownReader`.
+  - `FoliateReader` for `EPUB`, `MOBI`, `AZW3/KF8`, and `FB2` (paginated & scrolled modes, nested TOC, in-book search, CFI progress tracking, cached WebP cover thumbnails).
+  - `MarkdownReader` for `.md`, `.mmd`/`.mermaid`, and `.txt` (`markdown-it` + `DOMPurify` + `highlight.js` + lazy theme-aware `mermaid` + heading TOC + scroll progress).
+  - Shared Reader Controls: themes (`Light`, `Sepia`, `Dark`, `OLED`), font family/size, margins/width, line height, and reading mode — synced via `/api/settings`.
+  - Reading progress sync (`GET/PUT /api/books/{id}/progress`).
 - **Exit checks:**
-  - Opening sample EPUB, MOBI, and Markdown files renders cleanly on both desktop and mobile viewports.
-  - Changing theme/font updates the reader immediately and persists across devices via `/api/settings`.
-  - Closing and reopening a book restores the exact CFI/scroll location.
+  - [x] Opening EPUB, MOBI/AZW3, FB2, and Markdown/Mermaid files renders cleanly with metadata & cover thumbnails.
+  - [x] Changing theme/font/reading mode updates the reader immediately and persists across devices via `/api/settings`.
+  - [x] Closing and reopening a book restores the saved CFI/scroll location.
 
 ### Phase 3: PDF (`PDF.js`) & Comic Streaming (`CBR`/`CBZ`/`CB7`) Reader
 - **Scope:**

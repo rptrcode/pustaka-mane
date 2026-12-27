@@ -229,14 +229,70 @@ select {
 .book-card {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   gap: 0.75rem;
-  padding: 1rem;
+  padding: 0.85rem;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface);
   cursor: pointer;
   transition: transform 0.12s ease, border-color 0.15s ease;
+}
+
+.book-card-list {
+  flex-direction: row;
+  align-items: stretch;
+}
+
+.book-cover-wrap {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.book-card-list .book-cover-wrap {
+  width: 84px;
+  aspect-ratio: 3 / 4;
+}
+
+.book-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.book-cover-placeholder {
+  width: 100%;
+  height: 100%;
+  padding: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: linear-gradient(145deg, var(--accent-soft), var(--surface));
+}
+
+.book-cover-placeholder-title {
+  font-family: Georgia, serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.book-card-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex: 1;
+  min-width: 0;
 }
 
 .book-card:hover {
@@ -589,4 +645,85 @@ select {
   text-align: center;
   padding: 3rem 1rem;
   color: var(--text-muted);
+}
+
+/* Foliate Reflowable Ebook Reader */
+.foliate-shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.foliate-main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  position: relative;
+}
+
+.foliate-viewport-wrap {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  background: var(--bg);
+}
+
+.foliate-mount {
+  width: 100%;
+  height: 100%;
+}
+
+.foliate-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  color: var(--text-muted);
+  z-index: 5;
+  padding: 1.5rem;
+  text-align: center;
+}
+
+.foliate-overlay.error {
+  color: var(--danger);
+}
+
+.foliate-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.6rem 1rem;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.foliate-scrubber {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.foliate-scrubber input[type="range"] {
+  width: 100%;
+}
+
+.foliate-chapter-label {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+.toc-item mark {
+  background: var(--accent-soft);
+  color: var(--accent);
+  padding: 0 2px;
+  border-radius: 3px;
 }

@@ -55,10 +55,11 @@ export const api = {
       body: JSON.stringify(settings),
     }),
 
-  listBooks: (params?: { q?: string; status?: string }) => {
+  listBooks: (params?: { q?: string; status?: string; format?: string }) => {
     const search = new URLSearchParams();
     if (params?.q) search.set("q", params.q);
     if (params?.status) search.set("status", params.status);
+    if (params?.format) search.set("format", params.format);
     const qs = search.toString();
     return request<BookSummary[]>(`/api/books${qs ? `?${qs}` : ""}`);
   },
@@ -71,6 +72,15 @@ export const api = {
       throw new Error(`Failed to load document (${res.status})`);
     }
     return res.text();
+  },
+
+  getBookFile: async (id: string, format: string): Promise<File> => {
+    const res = await fetch(`/api/books/${id}/file`, { credentials: "include" });
+    if (!res.ok) {
+      throw new Error(`Failed to load book (${res.status})`);
+    }
+    const blob = await res.blob();
+    return new File([blob], `book.${format}`, { type: blob.type });
   },
 
   uploadBook: (file: File) => {

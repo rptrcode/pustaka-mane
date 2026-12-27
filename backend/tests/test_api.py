@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import io
+import zipfile
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from backend.app.auth import hash_password
 from backend.app.config import AppConfig, AuthConfig, PathsConfig, ScannerConfig, load_config
@@ -56,6 +59,7 @@ def test_health_and_settings(tmp_path: Path) -> None:
             "font_size_px": 20,
             "line_height": 1.8,
             "max_width_px": 800,
+            "reading_mode": "scrolled",
             "library_view": "list",
         }
         put_res = client.put("/api/settings", json=updated)
@@ -186,6 +190,102 @@ def test_load_config_yaml_and_env_override(tmp_path: Path, monkeypatch) -> None:
     cfg = load_config(cfg_file)
     assert cfg.server.port == 9123
     assert cfg.data_path == (tmp_path / "custom_data").resolve()
+
+
+def _make_sample_epub(dest: Path) -> None:
+    img_buf = io.BytesIO()
+    Image.new("RGB", (600, 900), color=(44, 82, 130)).save(img_buf, format="PNG")
+
+    container_xml = """<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"""
+
+    opf_xml = """<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Malgudi Days</dc:title>
+    <dc:creator>R. K. Narayan</dc:creator>
+    <dc:description>Classic stories from Malgudi.</dc:description>
+    <dc:language>en</dc:language>
+    <meta name="cover" content="cover-img"/>
+    <meta name="calibre:series" content="Malgudi"/>
+    <meta name="calibre:series_index" content="1"/>
+  </metadata>
+  <manifest>
+    <item id="cover-img" href="cover.png" media-type="image/png" properties="cover-image"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>"""
+
+    ch1_xhtml = """<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><h1>Chapter 1</h1><p>Welcome.</p></body></html>"""
+
+    with zipfile.ZipFile(dest, "w") as zf:
+        zf.writestr("mimetype", "application/epub+zip")
+        zf.writestr("META-INF/container.xml", container_xml)
+        zf.writestr("OEBPS/content.opf", opf_xml)
+        zf.writestr("OEBPS/cover.png", img_buf.getvalue())
+        zf.writestr("OEBPS/ch1.xhtml", ch1_xhtml)
+
+
+def test_epub_and_fb2_metadata_covers_and_cfi_progress(tmp_path: Path) -> None:
+    client, lib_dir = _make_client(tmp_path)
+    epub_path = lib_dir / "malgudi.epub"
+    _make_sample_epub(epub_path)
+
+    with client:
+        books = client.get("/api/books?format=epub").json()
+        assert len(books) == 1
+        book = books[0]
+        assert book["title"] == "Malgudi Days"
+        assert book["author"] == "R. K. Narayan"
+        assert book["language"] == "en"
+        assert book["series_name"] == "Malgudi"
+        assert book["series_index"] == 1.0
+        assert book["has_cover"] is True
+        assert book["cover_url"] == f"/api/books/{book['id']}/cover"
+
+        cover_res = client.get(book["cover_url"])
+        assert cover_res.status_code == 200
+        assert cover_res.headers["content-type"] == "image/webp"
+
+        file_res = client.get(f"/api/books/{book['id']}/file")
+        assert file_res.status_code == 200
+        assert file_res.headers["content-type"] == "application/epub+zip"
+
+        cfi = "epubcfi(/6/2!/4/2/1:0)"
+        prog = client.put(
+            f"/api/books/{book['id']}/progress",
+            json={"locator_type": "cfi", "locator_value": cfi, "progress_percent": 33.5},
+        )
+        assert prog.status_code == 200
+        assert prog.json()["locator_type"] == "cfi"
+        assert prog.json()["locator_value"] == cfi
+
+        fb2_xml = b"""<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">
+  <description><title-info>
+    <author><first-name>Leo</first-name><last-name>Tolstoy</last-name></author>
+    <book-title>Short Fable</book-title>
+    <lang>en</lang>
+  </title-info></description>
+  <body><section><p>Once upon a time.</p></section></body>
+</FictionBook>"""
+        fb2_up = client.post(
+            "/api/books/upload",
+            files={"file": ("fable.fb2", fb2_xml, "application/x-fictionbook+xml")},
+        )
+        assert fb2_up.status_code == 201
+        fb2_book = fb2_up.json()
+        assert fb2_book["title"] == "Short Fable"
+        assert fb2_book["author"] == "Leo Tolstoy"
+        assert fb2_book["format"] == "fb2"
 
 
 def test_serves_built_pwa_bundle(tmp_path: Path) -> None:

@@ -18,10 +18,10 @@
 | Foundation | Medium | P0 | Done | Optional single-user password auth & session cookie | Phase 0 complete; toggleable via `config.yaml` (`PBKDF2-HMAC-SHA256` + signed HttpOnly cookie) |
 | Foundation | Medium | P0 | Done | Installable React + TS + Vite PWA shell (`vite-plugin-pwa`) | Phase 0 complete; Workbox precaching + FastAPI static serving |
 | Ingestion | Medium | P0 | In progress | Dual-source library scanner (`watchdog` folder watch + PWA upload) | `.md`/`.txt` folder scan + PWA drag-and-drop upload shipped; `watchdog` live watch & ebook/comic formats in Phase 1 |
-| Ingestion | High | P0 | Planned | Multi-format metadata & cover extraction | Phase 1; EPUB, MOBI/AZW3, FB2, PDF (`PyMuPDF`), CBR/CBZ/CB7 (`ComicInfo.xml`, `metadata.opf`) |
-| Library | Medium | P0 | In progress | Library browsing, search, filters & Continue Reading | Search, status filter, grid/list view & progress bars shipped; format filters & Continue Reading shelf in Phase 1 |
-| Library | Medium | P1 | Planned | Shelves/Collections, Tags, Series grouping & Reading Status | Phase 1; Reading Status shipped; Shelves, Tags & Series grouping next |
-| Reader (Books) | High | P0 | Planned | Reflowable reader (`foliate-js`: EPUB, MOBI, AZW3, FB2) | Phase 2; paginated/scrolled, TOC, in-book search, CFI progress |
+| Ingestion | High | P0 | In progress | Multi-format metadata & cover extraction | EPUB, MOBI/AZW3, FB2, MD/Mermaid/TXT metadata + cached WebP covers shipped; PDF (`PyMuPDF`) & CBR/CBZ/CB7 (`ComicInfo.xml`) next |
+| Library | Medium | P0 | In progress | Library browsing, search, filters & Continue Reading | Cover cards, search, format/status filters, grid/list view & progress bars shipped; Continue Reading shelf next |
+| Library | Medium | P1 | Planned | Shelves/Collections, Tags, Series grouping & Reading Status | Phase 1; Reading Status & series metadata shipped; Shelves, Tags & Series grouping UI next |
+| Reader (Books) | High | P0 | Done | Reflowable reader (`foliate-js`: EPUB, MOBI, AZW3, FB2) | Phase 2 complete; paginated/scrolled modes, nested TOC, in-book search, shared themes/typography, CFI progress sync |
 | Reader (Docs) | Low | P0 | Done | Markdown (`.md`), Mermaid (`.mmd`/`.mermaid`) & Plain Text (`.txt`) reader | Shipped with Phase 0; `markdown-it` + `DOMPurify` + `highlight.js` + lazy theme-aware `mermaid` + heading TOC + scroll progress sync |
 | Reader (UX) | Medium | P0 | Done | Shared reader themes & typography controls | Shipped with Markdown reader; Light/Sepia/Dark/OLED, Serif/Sans/Mono, font size, line height, width via `/api/settings` |
 | Reader (PDF) | High | P0 | Planned | PDF reader (`PDF.js`) | Phase 3; byte-range streaming, text layer, outline, zoom/fit modes |

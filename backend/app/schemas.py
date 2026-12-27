@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 ReaderTheme = Literal["light", "sepia", "dark", "oled"]
 FontFamily = Literal["serif", "sans", "mono"]
 LibraryView = Literal["grid", "list"]
+ReadingMode = Literal["paginated", "scrolled"]
 ReadingStatus = Literal["unread", "reading", "finished"]
 
 
@@ -16,12 +17,18 @@ class AppSettings(BaseModel):
     font_size_px: int = Field(default=18, ge=12, le=32)
     line_height: float = Field(default=1.7, ge=1.2, le=2.4)
     max_width_px: int = Field(default=740, ge=520, le=1200)
+    reading_mode: ReadingMode = "paginated"
     library_view: LibraryView = "grid"
 
 
 class Capabilities(BaseModel):
     markdown: bool = True
     txt: bool = True
+    mermaid: bool = True
+    epub: bool = True
+    mobi: bool = True
+    azw3: bool = True
+    fb2: bool = True
     cbr_available: bool = False
     cbr_tool: str | None = None
 
@@ -69,6 +76,11 @@ class BookSummary(BaseModel):
     file_size: int
     word_count: int
     estimated_read_minutes: int
+    language: str = ""
+    series_name: str = ""
+    series_index: float | None = None
+    has_cover: bool = False
+    cover_url: str | None = None
     status: ReadingStatus
     progress_percent: float
     locator_type: str

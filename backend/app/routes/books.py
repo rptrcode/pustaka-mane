@@ -11,7 +11,8 @@ from fastapi.responses import FileResponse
 
 from ..auth import require_auth
 from ..db import utc_now_iso
-from ..markdown_scanner import SUPPORTED_TEXT_EXTENSIONS, index_single_file, scan_library
+from ..extractors import SUPPORTED_EXTENSIONS
+from ..scanner import index_single_file, scan_library
 from ..schemas import (
     BookSummary,
     ReadingProgressResponse,
@@ -23,12 +24,25 @@ router = APIRouter(prefix="/api", tags=["books"], dependencies=[Depends(require_
 
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._ -]+")
 
+MEDIA_TYPES: dict[str, str] = {
+    "md": "text/markdown; charset=utf-8",
+    "txt": "text/plain; charset=utf-8",
+    "mermaid": "text/plain; charset=utf-8",
+    "epub": "application/epub+zip",
+    "mobi": "application/x-mobipocket-ebook",
+    "azw3": "application/x-mobipocket-ebook",
+    "fb2": "application/x-fictionbook+xml",
+}
+
 
 def _row_to_book_summary(row: sqlite3.Row) -> BookSummary:
     word_count = int(row["word_count"] or 0)
-    est_minutes = max(1, math.ceil(word_count / 220)) if word_count > 0 else 1
+    est_minutes = max(1, math.ceil(word_count / 220)) if word_count > 0 else 0
+    cover_path = row["cover_path"]
+    has_cover = bool(cover_path and Path(str(cover_path)).is_file())
+    book_id = str(row["id"])
     return BookSummary(
-        id=str(row["id"]),
+        id=book_id,
         title=str(row["title"]),
         author=str(row["author"] or ""),
         description=str(row["description"] or ""),
@@ -37,10 +51,15 @@ def _row_to_book_summary(row: sqlite3.Row) -> BookSummary:
         file_size=int(row["file_size"]),
         word_count=word_count,
         estimated_read_minutes=est_minutes,
+        language=str(row["language"] or ""),
+        series_name=str(row["series_name"] or ""),
+        series_index=row["series_index"],
+        has_cover=has_cover,
+        cover_url=f"/api/books/{book_id}/cover" if has_cover else None,
         status=row["status"],
         progress_percent=float(row["progress_percent"] or 0.0),
         locator_type=str(row["locator_type"] or "scroll"),
-        locator_value=str(row["locator_value"] or "0"),
+        locator_value=str(row["locator_value"] or ""),
         added_at=str(row["added_at"]),
         updated_at=str(row["updated_at"]),
         last_opened_at=row["last_opened_at"],
@@ -74,11 +93,17 @@ def list_books(
 
     if q.strip():
         like = f"%{q.strip()}%"
-        clauses.append("(b.title LIKE ? OR b.author LIKE ? OR b.description LIKE ?)")
-        params.extend([like, like, like])
+        clauses.append(
+            "(b.title LIKE ? OR b.author LIKE ? OR b.description LIKE ? OR b.series_name LIKE ?)"
+        )
+        params.extend([like, like, like, like])
     if format.strip():
-        clauses.append("b.format = ?")
-        params.append(format.strip().lower())
+        fmt_clean = format.strip().lower()
+        if fmt_clean == "kindle":
+            clauses.append("b.format IN ('mobi', 'azw3')")
+        else:
+            clauses.append("b.format = ?")
+            params.append(fmt_clean)
     if book_status.strip():
         clauses.append("b.status = ?")
         params.append(book_status.strip().lower())
@@ -103,6 +128,23 @@ def get_book(book_id: str, request: Request) -> BookSummary:
     return _row_to_book_summary(row)
 
 
+@router.get("/books/{book_id}/cover")
+def get_book_cover(book_id: str, request: Request) -> FileResponse:
+    with request.app.state.db.connect() as conn:
+        row = _fetch_book(conn, book_id)
+        cover_path_raw = row["cover_path"]
+    if not cover_path_raw:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cover not found")
+    cover_path = Path(str(cover_path_raw))
+    if not cover_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cover file missing")
+    return FileResponse(
+        path=cover_path,
+        media_type="image/webp",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @router.get("/books/{book_id}/file")
 def get_book_file(book_id: str, request: Request) -> FileResponse:
     with request.app.state.db.connect() as conn:
@@ -119,7 +161,7 @@ def get_book_file(book_id: str, request: Request) -> FileResponse:
         )
         fmt = str(row["format"])
 
-    media_type = "text/markdown; charset=utf-8" if fmt == "md" else "text/plain; charset=utf-8"
+    media_type = MEDIA_TYPES.get(fmt, "application/octet-stream")
     return FileResponse(path=file_path, media_type=media_type, filename=file_path.name)
 
 
@@ -130,11 +172,11 @@ async def upload_book(request: Request, file: UploadFile = File(...)) -> BookSum
 
     original_name = Path(file.filename).name
     ext = Path(original_name).suffix.lower()
-    if ext not in SUPPORTED_TEXT_EXTENSIONS:
-        allowed = ", ".join(sorted(SUPPORTED_TEXT_EXTENSIONS.keys()))
+    if ext not in SUPPORTED_EXTENSIONS:
+        allowed = ", ".join(sorted(SUPPORTED_EXTENSIONS.keys()))
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported format '{ext}'. Supported in this phase: {allowed}",
+            detail=f"Unsupported format '{ext}'. Supported formats: {allowed}",
         )
 
     safe_stem = SAFE_FILENAME_RE.sub("_", Path(original_name).stem).strip(" ._") or "document"
@@ -148,7 +190,9 @@ async def upload_book(request: Request, file: UploadFile = File(...)) -> BookSum
     content = await file.read()
     target_path.write_bytes(content)
 
-    book_id, _ = index_single_file(request.app.state.db, target_path, "uploaded")
+    book_id, _ = index_single_file(
+        request.app.state.config, request.app.state.db, target_path, "uploaded"
+    )
     with request.app.state.db.connect() as conn:
         row = _fetch_book(conn, book_id)
     return _row_to_book_summary(row)
@@ -160,8 +204,13 @@ def delete_book(book_id: str, request: Request) -> None:
         row = _fetch_book(conn, book_id)
         source_type = str(row["source_type"])
         file_path = Path(str(row["file_path"]))
+        cover_path_raw = row["cover_path"]
         if source_type == "uploaded" and file_path.is_file():
             file_path.unlink()
+        if cover_path_raw:
+            cover_path = Path(str(cover_path_raw))
+            if cover_path.is_file():
+                cover_path.unlink()
         conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
 
 
