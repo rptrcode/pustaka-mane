@@ -2,6 +2,7 @@ import type {
   AppSettings,
   AuthStatusResponse,
   BookSummary,
+  ComicPagesResponse,
   HealthResponse,
   ReadingProgressResponse,
   ReadingProgressUpdate,
@@ -65,6 +66,8 @@ export const api = {
   },
 
   getBook: (id: string) => request<BookSummary>(`/api/books/${id}`),
+
+  getComicPages: (id: string) => request<ComicPagesResponse>(`/api/books/${id}/pages`),
 
   getBookText: async (id: string): Promise<string> => {
     const res = await fetch(`/api/books/${id}/file`, { credentials: "include" });

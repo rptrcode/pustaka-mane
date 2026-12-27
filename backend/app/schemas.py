@@ -8,6 +8,9 @@ ReaderTheme = Literal["light", "sepia", "dark", "oled"]
 FontFamily = Literal["serif", "sans", "mono"]
 LibraryView = Literal["grid", "list"]
 ReadingMode = Literal["paginated", "scrolled"]
+ComicLayout = Literal["single", "double", "webtoon"]
+ComicDirection = Literal["ltr", "rtl"]
+ComicFit = Literal["fit-height", "fit-width", "original"]
 ReadingStatus = Literal["unread", "reading", "finished"]
 
 
@@ -18,6 +21,9 @@ class AppSettings(BaseModel):
     line_height: float = Field(default=1.7, ge=1.2, le=2.4)
     max_width_px: int = Field(default=740, ge=520, le=1200)
     reading_mode: ReadingMode = "paginated"
+    comic_layout: ComicLayout = "single"
+    comic_direction: ComicDirection = "ltr"
+    comic_fit: ComicFit = "fit-height"
     library_view: LibraryView = "grid"
 
 
@@ -29,6 +35,9 @@ class Capabilities(BaseModel):
     mobi: bool = True
     azw3: bool = True
     fb2: bool = True
+    pdf: bool = True
+    cbz: bool = True
+    cb7: bool = True
     cbr_available: bool = False
     cbr_tool: str | None = None
 
@@ -76,6 +85,7 @@ class BookSummary(BaseModel):
     file_size: int
     word_count: int
     estimated_read_minutes: int
+    page_count: int = 0
     language: str = ""
     series_name: str = ""
     series_index: float | None = None
@@ -88,6 +98,18 @@ class BookSummary(BaseModel):
     added_at: str
     updated_at: str
     last_opened_at: str | None = None
+
+
+class ComicPageInfo(BaseModel):
+    index: int
+    name: str
+    url: str
+
+
+class ComicPagesResponse(BaseModel):
+    book_id: str
+    page_count: int
+    pages: list[ComicPageInfo]
 
 
 class ScanResult(BaseModel):

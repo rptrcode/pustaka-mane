@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS books (
     series_name TEXT NOT NULL DEFAULT '',
     series_index REAL,
     cover_path TEXT,
+    page_count INTEGER NOT NULL DEFAULT 0,
     word_count INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'unread' CHECK(status IN ('unread', 'reading', 'finished')),
     added_at TEXT NOT NULL,

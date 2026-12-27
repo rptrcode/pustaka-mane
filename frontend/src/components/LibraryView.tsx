@@ -32,6 +32,8 @@ const FORMAT_OPTIONS: { value: string; label: string }[] = [
   { value: "epub", label: "EPUB" },
   { value: "kindle", label: "MOBI / AZW3" },
   { value: "fb2", label: "FB2" },
+  { value: "pdf", label: "PDF" },
+  { value: "comic", label: "Comics (CBR/CBZ/CB7)" },
   { value: "md", label: "Markdown" },
   { value: "mermaid", label: "Mermaid" },
   { value: "txt", label: "TXT" },
@@ -151,7 +153,7 @@ export function LibraryView({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".epub,.mobi,.azw3,.kf8,.fb2,.md,.markdown,.mdown,.txt,.mmd,.mermaid"
+          accept=".epub,.mobi,.azw3,.kf8,.fb2,.pdf,.cbz,.cbr,.cb7,.md,.markdown,.mdown,.txt,.mmd,.mermaid"
           multiple
           hidden
           onChange={(e) => {
@@ -174,8 +176,9 @@ export function LibraryView({
       >
         <span style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>
           Drag & drop <strong>.epub</strong>, <strong>.mobi</strong>, <strong>.azw3</strong>,{" "}
-          <strong>.fb2</strong>, <strong>.md</strong>, <strong>.mmd</strong>, or{" "}
-          <strong>.txt</strong> files here, or configure local folders in <code>config.yaml</code>.
+          <strong>.fb2</strong>, <strong>.pdf</strong>, <strong>.cbr/.cbz/.cb7</strong>,{" "}
+          <strong>.md</strong>, <strong>.mmd</strong>, or <strong>.txt</strong> files here, or
+          configure local folders in <code>config.yaml</code>.
         </span>
       </div>
 
@@ -241,9 +244,11 @@ export function LibraryView({
                 <div>
                   <div className="book-meta" style={{ marginBottom: "0.4rem" }}>
                     <span>
-                      {book.word_count > 0
-                        ? `${book.word_count.toLocaleString()} words · ~${book.estimated_read_minutes} min`
-                        : formatFileSize(book.file_size)}
+                      {book.page_count > 0
+                        ? `${book.page_count} pages · ${formatFileSize(book.file_size)}`
+                        : book.word_count > 0
+                          ? `${book.word_count.toLocaleString()} words · ~${book.estimated_read_minutes} min`
+                          : formatFileSize(book.file_size)}
                     </span>
                     <span>
                       {book.status === "finished"

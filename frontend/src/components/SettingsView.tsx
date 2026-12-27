@@ -1,5 +1,8 @@
 import type {
   AppSettings,
+  ComicDirection,
+  ComicFit,
+  ComicLayout,
   FontFamily,
   HealthResponse,
   LibraryViewMode,
@@ -35,6 +38,23 @@ const READING_MODES: { value: ReadingMode; label: string }[] = [
 const VIEWS: { value: LibraryViewMode; label: string }[] = [
   { value: "grid", label: "Grid" },
   { value: "list", label: "List" },
+];
+
+const COMIC_LAYOUTS: { value: ComicLayout; label: string }[] = [
+  { value: "single", label: "Single" },
+  { value: "double", label: "Double" },
+  { value: "webtoon", label: "Webtoon" },
+];
+
+const COMIC_DIRECTIONS: { value: ComicDirection; label: string }[] = [
+  { value: "ltr", label: "LTR" },
+  { value: "rtl", label: "RTL (Manga)" },
+];
+
+const COMIC_FITS: { value: ComicFit; label: string }[] = [
+  { value: "fit-height", label: "Fit Height" },
+  { value: "fit-width", label: "Fit Width" },
+  { value: "original", label: "Original" },
 ];
 
 export function SettingsView({ settings, health, onChange, onBack }: SettingsViewProps) {
@@ -162,6 +182,57 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
         </div>
       </div>
 
+      <div className="settings-card">
+        <h2>Comic & Manga Defaults</h2>
+        <div className="control-group">
+          <label>Default Layout</label>
+          <div className="segmented">
+            {COMIC_LAYOUTS.map((l) => (
+              <button
+                key={l.value}
+                type="button"
+                className={`btn ${settings.comic_layout === l.value ? "btn-active" : ""}`}
+                onClick={() => onChange({ ...settings, comic_layout: l.value })}
+              >
+                {l.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="control-group">
+          <label>Default Direction</label>
+          <div className="segmented">
+            {COMIC_DIRECTIONS.map((d) => (
+              <button
+                key={d.value}
+                type="button"
+                className={`btn ${settings.comic_direction === d.value ? "btn-active" : ""}`}
+                onClick={() => onChange({ ...settings, comic_direction: d.value })}
+              >
+                {d.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="control-group" style={{ marginBottom: 0 }}>
+          <label>Default Scaling</label>
+          <div className="segmented">
+            {COMIC_FITS.map((f) => (
+              <button
+                key={f.value}
+                type="button"
+                className={`btn ${settings.comic_fit === f.value ? "btn-active" : ""}`}
+                onClick={() => onChange({ ...settings, comic_fit: f.value })}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
       {health && (
         <div className="settings-card">
           <h2>Server Status & Capabilities</h2>
@@ -176,13 +247,16 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
               <strong>Reflowable Ebooks:</strong> EPUB, MOBI, AZW3, FB2 (Ready)
             </div>
             <div>
-              <strong>Markdown / Mermaid / TXT:</strong> Ready
+              <strong>PDF Reader:</strong> Ready (PDF.js + PyMuPDF covers)
             </div>
             <div>
-              <strong>CBR Comic Extractor:</strong>{" "}
+              <strong>Comics:</strong> CBZ & CB7 Ready · CBR{" "}
               {health.capabilities.cbr_available
-                ? `Available (${health.capabilities.cbr_tool})`
+                ? `Ready (${health.capabilities.cbr_tool})`
                 : "Missing (install unrar, unar, or bsdtar)"}
+            </div>
+            <div>
+              <strong>Markdown / Mermaid / TXT:</strong> Ready
             </div>
           </div>
           <p style={{ margin: "0.85rem 0 0", fontSize: "0.82rem", color: "var(--text-muted)" }}>

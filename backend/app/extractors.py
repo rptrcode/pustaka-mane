@@ -13,6 +13,8 @@ from pathlib import Path
 import yaml
 from PIL import Image
 
+from .comics import inspect_comic_archive
+
 SUPPORTED_EXTENSIONS: dict[str, str] = {
     ".md": "md",
     ".markdown": "md",
@@ -25,6 +27,10 @@ SUPPORTED_EXTENSIONS: dict[str, str] = {
     ".azw3": "azw3",
     ".kf8": "azw3",
     ".fb2": "fb2",
+    ".pdf": "pdf",
+    ".cbz": "cbz",
+    ".cbr": "cbr",
+    ".cb7": "cb7",
 }
 
 FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
@@ -40,6 +46,7 @@ class ExtractedMetadata:
     language: str = ""
     series_name: str = ""
     series_index: float | None = None
+    page_count: int = 0
     word_count: int = 0
     cover_bytes: bytes | None = None
 
@@ -396,6 +403,53 @@ def extract_fb2_metadata(file_path: Path) -> ExtractedMetadata:
     )
 
 
+def extract_pdf_metadata(file_path: Path) -> ExtractedMetadata:
+    title = ""
+    author = ""
+    description = ""
+    page_count = 0
+    cover_bytes: bytes | None = None
+
+    try:
+        import pymupdf
+
+        with pymupdf.open(file_path) as doc:
+            page_count = len(doc)
+            meta = doc.metadata or {}
+            title = (meta.get("title") or "").strip()
+            author = (meta.get("author") or "").strip()
+            description = _clean_text(meta.get("subject") or "")
+            if page_count > 0:
+                page = doc[0]
+                rect = page.rect
+                scale = min(1.5, 480.0 / max(rect.width, 1.0))
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+                cover_bytes = pix.tobytes("png")
+    except Exception:
+        pass
+
+    return ExtractedMetadata(
+        title=title or _fallback_title(file_path),
+        author=author,
+        description=description,
+        page_count=page_count,
+        cover_bytes=cover_bytes,
+    )
+
+
+def extract_comic_metadata(file_path: Path, fmt: str) -> ExtractedMetadata:
+    info, page_count, cover_bytes = inspect_comic_archive(file_path, fmt)
+    return ExtractedMetadata(
+        title=info.title or _fallback_title(file_path),
+        author=info.author,
+        description=info.description,
+        series_name=info.series_name,
+        series_index=info.series_index,
+        page_count=page_count,
+        cover_bytes=cover_bytes,
+    )
+
+
 def extract_metadata(file_path: Path, fmt: str) -> ExtractedMetadata:
     if fmt in ("md", "txt", "mermaid"):
         return extract_text_metadata(file_path)
@@ -405,4 +459,8 @@ def extract_metadata(file_path: Path, fmt: str) -> ExtractedMetadata:
         return extract_mobi_metadata(file_path)
     if fmt == "fb2":
         return extract_fb2_metadata(file_path)
+    if fmt == "pdf":
+        return extract_pdf_metadata(file_path)
+    if fmt in ("cbz", "cbr", "cb7"):
+        return extract_comic_metadata(file_path, fmt)
     return ExtractedMetadata(title=_fallback_title(file_path))

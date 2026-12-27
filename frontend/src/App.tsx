@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
+import { ComicReader } from "./components/ComicReader";
 import { FoliateReader } from "./components/FoliateReader";
 import { LibraryView } from "./components/LibraryView";
 import { LoginView } from "./components/LoginView";
 import { MarkdownReader } from "./components/MarkdownReader";
+import { PdfReader } from "./components/PdfReader";
 import { SettingsView } from "./components/SettingsView";
 import type {
   AppSettings,
@@ -16,6 +18,7 @@ import type {
 type ViewState = "library" | "reader" | "settings";
 
 const FOLIATE_FORMATS = new Set(["epub", "mobi", "azw3", "fb2"]);
+const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "sepia",
@@ -24,6 +27,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   line_height: 1.7,
   max_width_px: 740,
   reading_mode: "paginated",
+  comic_layout: "single",
+  comic_direction: "ltr",
+  comic_fit: "fit-height",
   library_view: "grid",
 };
 
@@ -119,7 +125,11 @@ export function App() {
     setNotice(null);
     try {
       const fresh = await api.getBook(book.id);
-      if (FOLIATE_FORMATS.has(fresh.format)) {
+      if (
+        FOLIATE_FORMATS.has(fresh.format) ||
+        COMIC_FORMATS.has(fresh.format) ||
+        fresh.format === "pdf"
+      ) {
         setActiveBook(fresh);
         setActiveContent("");
         setView("reader");
@@ -157,6 +167,22 @@ export function App() {
         .updateProgress(activeBook.id, {
           locator_type: "cfi",
           locator_value: cfi,
+          progress_percent: percent,
+        })
+        .catch(() => {
+          // ignore transient save errors
+        });
+    },
+    [activeBook],
+  );
+
+  const handleSavePageProgress = useCallback(
+    (page: number, percent: number) => {
+      if (!activeBook) return;
+      void api
+        .updateProgress(activeBook.id, {
+          locator_type: "page",
+          locator_value: String(page),
           progress_percent: percent,
         })
         .catch(() => {
@@ -300,19 +326,47 @@ export function App() {
         />
       )}
 
-      {view === "reader" && activeBook && !FOLIATE_FORMATS.has(activeBook.format) && (
-        <MarkdownReader
+      {view === "reader" && activeBook && activeBook.format === "pdf" && (
+        <PdfReader
           book={activeBook}
-          content={activeContent}
-          settings={settings}
-          onSettingsChange={handleSettingsChange}
-          onSaveProgress={handleSaveScrollProgress}
+          onSaveProgress={handleSavePageProgress}
           onBack={() => {
             setView("library");
             void loadLibrary(searchQuery, statusFilter, formatFilter);
           }}
         />
       )}
+
+      {view === "reader" && activeBook && COMIC_FORMATS.has(activeBook.format) && (
+        <ComicReader
+          book={activeBook}
+          settings={settings}
+          onSettingsChange={handleSettingsChange}
+          onSaveProgress={handleSavePageProgress}
+          onBack={() => {
+            setView("library");
+            void loadLibrary(searchQuery, statusFilter, formatFilter);
+          }}
+        />
+      )}
+
+      {view === "reader" &&
+        activeBook &&
+        !FOLIATE_FORMATS.has(activeBook.format) &&
+        !COMIC_FORMATS.has(activeBook.format) &&
+        activeBook.format !== "pdf" && (
+          <MarkdownReader
+            book={activeBook}
+            content={activeContent}
+            settings={settings}
+            onSettingsChange={handleSettingsChange}
+            onSaveProgress={handleSaveScrollProgress}
+            onBack={() => {
+              setView("library");
+              void loadLibrary(searchQuery, statusFilter, formatFilter);
+            }}
+          />
+        )}
 
       {view === "settings" && (
         <SettingsView

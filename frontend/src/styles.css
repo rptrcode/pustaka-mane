@@ -727,3 +727,119 @@ select {
   padding: 0 2px;
   border-radius: 3px;
 }
+
+/* PDF Reader */
+.pdf-stage {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 1rem;
+  position: relative;
+  background: var(--bg);
+}
+
+.pdf-page-frame {
+  position: relative;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.16);
+  background: #ffffff;
+}
+
+.pdf-canvas {
+  display: block;
+}
+
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  user-select: text;
+}
+
+.pdf-text-layer span {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  transform-origin: 0% 0%;
+}
+
+.pdf-text-layer ::selection {
+  background: rgba(37, 99, 235, 0.3);
+}
+
+/* Comic Reader */
+.comic-stage {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: #0b0d11;
+}
+
+.comic-stage.comic-layout-webtoon {
+  align-items: flex-start;
+}
+
+.comic-spread {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  padding: 0.5rem;
+  cursor: pointer;
+  user-select: none;
+  min-height: 100%;
+}
+
+.comic-fit-fit-height .comic-page-img {
+  max-height: calc(100vh - 130px);
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.comic-fit-fit-height .comic-spread-double .comic-page-img {
+  max-width: 49vw;
+}
+
+.comic-fit-fit-width .comic-page-img {
+  width: min(100%, 1000px);
+  height: auto;
+}
+
+.comic-fit-fit-width .comic-spread-double .comic-page-img {
+  width: 48vw;
+  height: auto;
+}
+
+.comic-fit-original .comic-page-img {
+  width: auto;
+  height: auto;
+  max-width: none;
+}
+
+.comic-webtoon-strip {
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.comic-webtoon-page {
+  width: 100%;
+}
+
+.comic-webtoon-page img {
+  width: 100%;
+  height: auto;
+  display: block;
+}

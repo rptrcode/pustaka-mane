@@ -48,14 +48,14 @@
   - [x] Changing theme/font/reading mode updates the reader immediately and persists across devices via `/api/settings`.
   - [x] Closing and reopening a book restores the saved CFI/scroll location.
 
-### Phase 3: PDF (`PDF.js`) & Comic Streaming (`CBR`/`CBZ`/`CB7`) Reader
+### Phase 3: PDF (`PDF.js`) & Comic Streaming (`CBR`/`CBZ`/`CB7`) Reader (`Done`)
 - **Scope:**
-  - `PdfAdapter` using `PDF.js` with HTTP byte-range streaming, selectable text layer, outline/TOC, zoom/fit-width/fit-page controls, and page progress sync.
-  - Backend comic page manifest & streaming endpoints (`/api/books/{id}/pages`, `/api/books/{id}/pages/{n}`) with natural page sorting and adjacent-page prefetching.
-  - `ComicAdapter` supporting Single-page, Double-page spread, Vertical webtoon strip, LTR/RTL (manga) reading direction, fit-width/fit-height, and touch/keyboard navigation.
+  - `PdfReader` using `pdfjs-dist` with Vite-bundled worker, high-DPI canvas + selectable text layer, outline/TOC, fit-width/fit-page/zoom controls, and page progress sync.
+  - Backend comic page manifest & streaming endpoints (`/api/books/{id}/pages`, `/api/books/{id}/pages/{n}`) for `.cbz`, `.cbr` (`unrar`), and `.cb7` (`py7zr`) with natural page sorting, `ComicInfo.xml` parsing, and adjacent-page prefetching.
+  - `ComicReader` supporting Single-page, Double-page spread, Vertical webtoon strip, LTR/RTL (manga) reading direction, fit-height/fit-width/original scaling, and tap/keyboard navigation.
 - **Exit checks:**
-  - Large PDF opens with working outline, zoom, text selection, and page restoration.
-  - Sample `.cbz` and `.cbr` comics open page 1 immediately via streaming and switch cleanly between single, double, RTL, and webtoon modes.
+  - [x] PDFs render with working outline, zoom/fit modes, selectable text layer, cached cover thumbnail, and page restoration.
+  - [x] `.cbz`, `.cbr`, and `.cb7` comics stream pages on demand with natural sorting and switch cleanly between single, double, RTL, and webtoon modes.
 
 ### Phase 4: Offline PWA Downloads & Sync Queue
 - **Scope:**

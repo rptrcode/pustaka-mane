@@ -44,7 +44,7 @@ npm --prefix frontend run dev
 
 ## Development Status
 
-**Current Stage:** Pre-release active development — **Phase 0 (Foundation & PWA shell)** and **Markdown/TXT Reader** are complete. Next up: Phase 1 (multi-format library scanner, covers, shelves/tags/series) & Phase 2 (`foliate-js` EPUB/MOBI/AZW3 reader).
+**Current Stage:** Pre-release active development — **Phase 0 (Foundation & PWA)**, **Phase 2 (EPUB/MOBI/AZW3/FB2 + Markdown/Mermaid/TXT)**, and **Phase 3 (PDF.js + CBR/CBZ/CB7 streaming comics)** are complete. Next up: Phase 1 Library Organization (`watchdog`, Shelves, Tags, Series, Continue Reading) & Phase 4 Offline PWA Downloads & Sync Queue.
 
 ## Documentation
 

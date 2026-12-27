@@ -60,6 +60,9 @@ def test_health_and_settings(tmp_path: Path) -> None:
             "line_height": 1.8,
             "max_width_px": 800,
             "reading_mode": "scrolled",
+            "comic_layout": "double",
+            "comic_direction": "rtl",
+            "comic_fit": "fit-width",
             "library_view": "list",
         }
         put_res = client.put("/api/settings", json=updated)
@@ -286,6 +289,98 @@ def test_epub_and_fb2_metadata_covers_and_cfi_progress(tmp_path: Path) -> None:
         assert fb2_book["title"] == "Short Fable"
         assert fb2_book["author"] == "Leo Tolstoy"
         assert fb2_book["format"] == "fb2"
+
+
+def _png_bytes(color: tuple[int, int, int]) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (300, 420), color=color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_pdf_and_comic_streaming(tmp_path: Path) -> None:
+    import py7zr
+    import pymupdf
+
+    client, lib_dir = _make_client(tmp_path)
+
+    # Create a 2-page PDF with metadata
+    pdf_path = lib_dir / "handbook.pdf"
+    doc = pymupdf.open()
+    doc.set_metadata({"title": "Field Handbook", "author": "Jane Doe", "subject": "PDF Guide"})
+    p1 = doc.new_page()
+    p1.insert_text((72, 72), "Page One")
+    p2 = doc.new_page()
+    p2.insert_text((72, 72), "Page Two")
+    doc.save(pdf_path)
+    doc.close()
+
+    # Create a CBZ with ComicInfo.xml and unsorted page names to verify natural sorting
+    cbz_path = lib_dir / "adventure_01.cbz"
+    comic_xml = """<?xml version="1.0"?>
+<ComicInfo>
+  <Title>Into the Woods</Title>
+  <Series>Forest Tales</Series>
+  <Number>1</Number>
+  <Writer>Sam Writer</Writer>
+  <Summary>Issue one summary.</Summary>
+</ComicInfo>"""
+    with zipfile.ZipFile(cbz_path, "w") as zf:
+        zf.writestr("ComicInfo.xml", comic_xml)
+        zf.writestr("page10.png", _png_bytes((10, 20, 30)))
+        zf.writestr("page2.png", _png_bytes((40, 50, 60)))
+        zf.writestr("page1.png", _png_bytes((200, 100, 50)))
+
+    # Create a CB7 comic archive
+    cb7_src = tmp_path / "cb7_src"
+    cb7_src.mkdir()
+    (cb7_src / "01.png").write_bytes(_png_bytes((80, 120, 160)))
+    (cb7_src / "02.png").write_bytes(_png_bytes((160, 120, 80)))
+    cb7_path = lib_dir / "manga_vol1.cb7"
+    with py7zr.SevenZipFile(cb7_path, "w") as sz:
+        sz.write(cb7_src / "01.png", "01.png")
+        sz.write(cb7_src / "02.png", "02.png")
+
+    with client:
+        # Verify PDF
+        pdfs = client.get("/api/books?format=pdf").json()
+        assert len(pdfs) == 1
+        pdf_book = pdfs[0]
+        assert pdf_book["title"] == "Field Handbook"
+        assert pdf_book["author"] == "Jane Doe"
+        assert pdf_book["page_count"] == 2
+        assert pdf_book["has_cover"] is True
+        assert client.get(pdf_book["cover_url"]).status_code == 200
+        pdf_file = client.get(f"/api/books/{pdf_book['id']}/file")
+        assert pdf_file.status_code == 200
+        assert pdf_file.headers["content-type"] == "application/pdf"
+
+        # Verify Comics filter returns both CBZ and CB7
+        comics = client.get("/api/books?format=comic").json()
+        assert len(comics) == 2
+        by_fmt = {c["format"]: c for c in comics}
+
+        cbz = by_fmt["cbz"]
+        assert cbz["title"] == "Into the Woods"
+        assert cbz["series_name"] == "Forest Tales"
+        assert cbz["series_index"] == 1.0
+        assert cbz["author"] == "Sam Writer"
+        assert cbz["page_count"] == 3
+        assert cbz["has_cover"] is True
+
+        manifest = client.get(f"/api/books/{cbz['id']}/pages").json()
+        assert manifest["page_count"] == 3
+        assert [p["name"] for p in manifest["pages"]] == ["page1.png", "page2.png", "page10.png"]
+
+        page0 = client.get(f"/api/books/{cbz['id']}/pages/0")
+        assert page0.status_code == 200
+        assert page0.headers["content-type"] == "image/png"
+        assert client.get(f"/api/books/{cbz['id']}/pages/99").status_code == 404
+
+        cb7 = by_fmt["cb7"]
+        assert cb7["page_count"] == 2
+        cb7_page = client.get(f"/api/books/{cb7['id']}/pages/1")
+        assert cb7_page.status_code == 200
+        assert cb7_page.headers["content-type"] == "image/png"
 
 
 def test_serves_built_pwa_bundle(tmp_path: Path) -> None:

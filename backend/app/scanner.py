@@ -61,7 +61,7 @@ def index_single_file(
                 UPDATE books
                 SET file_hash = ?, file_size = ?, format = ?, title = ?,
                     author = ?, description = ?, language = ?, series_name = ?,
-                    series_index = ?, cover_path = ?, word_count = ?, updated_at = ?
+                    series_index = ?, cover_path = ?, page_count = ?, word_count = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -75,6 +75,7 @@ def index_single_file(
                     meta.series_name,
                     meta.series_index,
                     cover_path_str,
+                    meta.page_count,
                     meta.word_count,
                     now,
                     book_id,
@@ -94,17 +95,24 @@ def index_single_file(
             if saved:
                 cover_path_str = str(saved)
 
-        default_locator_type = "cfi" if fmt in ("epub", "mobi", "azw3", "fb2") else "scroll"
-        default_locator_value = "" if default_locator_type == "cfi" else "0"
+        if fmt in ("epub", "mobi", "azw3", "fb2"):
+            default_locator_type = "cfi"
+            default_locator_value = ""
+        elif fmt in ("pdf", "cbz", "cbr", "cb7"):
+            default_locator_type = "page"
+            default_locator_value = "1"
+        else:
+            default_locator_type = "scroll"
+            default_locator_value = "0"
 
         conn.execute(
             """
             INSERT INTO books (
                 id, file_path, source_type, file_hash, file_size, format,
                 title, author, description, language, series_name, series_index,
-                cover_path, word_count, status, added_at, updated_at
+                cover_path, page_count, word_count, status, added_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?)
             """,
             (
                 book_id,
@@ -120,6 +128,7 @@ def index_single_file(
                 meta.series_name,
                 meta.series_index,
                 cover_path_str,
+                meta.page_count,
                 meta.word_count,
                 now,
                 now,

@@ -7,14 +7,17 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from ..auth import require_auth
+from ..comics import list_comic_pages, read_comic_page
 from ..db import utc_now_iso
 from ..extractors import SUPPORTED_EXTENSIONS
 from ..scanner import index_single_file, scan_library
 from ..schemas import (
     BookSummary,
+    ComicPageInfo,
+    ComicPagesResponse,
     ReadingProgressResponse,
     ReadingProgressUpdate,
     ScanResult,
@@ -23,6 +26,7 @@ from ..schemas import (
 router = APIRouter(prefix="/api", tags=["books"], dependencies=[Depends(require_auth)])
 
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._ -]+")
+COMIC_FORMATS = {"cbz", "cbr", "cb7"}
 
 MEDIA_TYPES: dict[str, str] = {
     "md": "text/markdown; charset=utf-8",
@@ -32,6 +36,10 @@ MEDIA_TYPES: dict[str, str] = {
     "mobi": "application/x-mobipocket-ebook",
     "azw3": "application/x-mobipocket-ebook",
     "fb2": "application/x-fictionbook+xml",
+    "pdf": "application/pdf",
+    "cbz": "application/vnd.comicbook+zip",
+    "cbr": "application/vnd.comicbook-rar",
+    "cb7": "application/x-cb7",
 }
 
 
@@ -51,6 +59,7 @@ def _row_to_book_summary(row: sqlite3.Row) -> BookSummary:
         file_size=int(row["file_size"]),
         word_count=word_count,
         estimated_read_minutes=est_minutes,
+        page_count=int(row["page_count"] or 0),
         language=str(row["language"] or ""),
         series_name=str(row["series_name"] or ""),
         series_index=row["series_index"],
@@ -101,6 +110,8 @@ def list_books(
         fmt_clean = format.strip().lower()
         if fmt_clean == "kindle":
             clauses.append("b.format IN ('mobi', 'azw3')")
+        elif fmt_clean == "comic":
+            clauses.append("b.format IN ('cbz', 'cbr', 'cb7')")
         else:
             clauses.append("b.format = ?")
             params.append(fmt_clean)
@@ -163,6 +174,74 @@ def get_book_file(book_id: str, request: Request) -> FileResponse:
 
     media_type = MEDIA_TYPES.get(fmt, "application/octet-stream")
     return FileResponse(path=file_path, media_type=media_type, filename=file_path.name)
+
+
+@router.get("/books/{book_id}/pages", response_model=ComicPagesResponse)
+def get_comic_pages(book_id: str, request: Request) -> ComicPagesResponse:
+    with request.app.state.db.connect() as conn:
+        row = _fetch_book(conn, book_id)
+        fmt = str(row["format"])
+        file_path = Path(str(row["file_path"]))
+        if fmt not in COMIC_FORMATS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Format '{fmt}' does not support comic page streaming",
+            )
+        if not file_path.is_file():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Backing comic archive no longer exists on disk",
+            )
+        conn.execute(
+            "UPDATE books SET last_opened_at = ? WHERE id = ?",
+            (utc_now_iso(), book_id),
+        )
+
+    page_names = list_comic_pages(file_path, fmt)
+    pages = [
+        ComicPageInfo(
+            index=idx,
+            name=Path(name).name,
+            url=f"/api/books/{book_id}/pages/{idx}",
+        )
+        for idx, name in enumerate(page_names)
+    ]
+    return ComicPagesResponse(book_id=book_id, page_count=len(pages), pages=pages)
+
+
+@router.get("/books/{book_id}/pages/{page_index}")
+def get_comic_page(book_id: str, page_index: int, request: Request) -> Response:
+    with request.app.state.db.connect() as conn:
+        row = _fetch_book(conn, book_id)
+        fmt = str(row["format"])
+        file_path = Path(str(row["file_path"]))
+
+    if fmt not in COMIC_FORMATS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Format '{fmt}' does not support comic page streaming",
+        )
+    if not file_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Backing comic archive no longer exists on disk",
+        )
+
+    try:
+        data, media_type, _filename = read_comic_page(file_path, fmt, page_index)
+    except IndexError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to extract comic page: {exc}",
+        ) from exc
+
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @router.post("/books/upload", response_model=BookSummary, status_code=status.HTTP_201_CREATED)
