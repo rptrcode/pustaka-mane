@@ -688,3 +688,31 @@ def test_colorize_painted_composite_preserves_ink_margins_and_paints_panel_inter
     fast_code = build_colorize_exec_code("/s.py", "/in.cbr", "/out.cbz", colorize_mode="fast")
     assert "'--mode', 'style'" in style_code
     assert "'--mode', 'fast'" in fast_code
+
+
+def test_speech_bubble_mask_fills_hollow_letter_counters() -> None:
+    import sys
+
+    colab_dir = str(Path(__file__).resolve().parents[2] / "colab")
+    if colab_dir not in sys.path:
+        sys.path.insert(0, colab_dir)
+    import colorize_comic  # type: ignore[import-not-found]
+
+    # 300x300 page with a dark panel background and a 100x50 white speech bubble containing 6 hollow 'O' glyphs
+    orig = Image.new("L", (300, 300), color=30)
+    for y in range(40, 90):
+        for x in range(40, 140):
+            orig.putpixel((x, y), 252)
+    # Draw 6 hollow 9x9 'O' rings inside the bubble
+    for gx in (50, 64, 78, 92, 106, 120):
+        for dy in range(9):
+            for dx in range(9):
+                if dx in (0, 1, 7, 8) or dy in (0, 1, 7, 8):
+                    orig.putpixel((gx + dx, 60 + dy), 5)
+
+    mask = colorize_comic.build_speech_bubble_mask(orig)
+    # Center of a hollow 'O' glyph must be solidly protected (1.0), not a hole
+    assert mask[64, 54] >= 0.99
+    assert mask[64, 82] >= 0.99
+    # Dark panel outside the bubble stays unmasked (0.0)
+    assert mask[10, 10] == 0.0

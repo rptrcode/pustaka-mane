@@ -278,17 +278,37 @@ def build_outer_margin_mask(orig_gray):
     return np.asarray(margin_full, dtype=np.float32) / 255.0
 
 
+def _fill_binary_holes(mask_2d):
+    """Fill all interior holes of a 2D boolean mask via exterior flood-fill."""
+    from collections import deque
+
+    import numpy as np
+
+    h, w = mask_2d.shape
+    padded = np.zeros((h + 2, w + 2), dtype=bool)
+    padded[1:-1, 1:-1] = mask_2d
+    ext = np.zeros_like(padded, dtype=bool)
+    q: deque[tuple[int, int]] = deque([(0, 0)])
+    ext[0, 0] = True
+    while q:
+        cy, cx = q.popleft()
+        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+            if 0 <= ny < h + 2 and 0 <= nx < w + 2 and not ext[ny, nx] and not padded[ny, nx]:
+                ext[ny, nx] = True
+                q.append((ny, nx))
+    return ~ext[1:-1, 1:-1]
+
+
 def build_speech_bubble_mask(orig_gray):
     """Detect closed white speech-bubble interiors enclosing small dark text glyphs.
 
-    Returns a float32 mask (H, W) in [0, 1] where 1.0 marks speech-bubble regions
-    (both the white bubble background and the enclosed black lettering) so original
-    crisp dialogue is preserved verbatim without diffusion text artifacts.
+    Fills all interior holes (letters, touching words, and closed letter counters like O/A/B/D/P/R)
+    so 100% of each speech bubble restores crisp original black-on-white lettering verbatim.
     """
     from collections import deque
 
     import numpy as np
-    from PIL import Image
+    from PIL import Image, ImageFilter
 
     w, h = orig_gray.size
     work_w = min(w, 512)
@@ -298,11 +318,13 @@ def build_speech_bubble_mask(orig_gray):
 
     is_white = arr >= 220
     is_dark = arr < 145
+    total_px = work_w * work_h
 
-    # 1. Label connected components of white pixels
+    # 1. Label connected components of white pixels and track bbox + which edges they touch
     w_labels = np.zeros((work_h, work_w), dtype=np.int32)
-    w_touches_border: set[int] = set()
     w_areas: dict[int, int] = {}
+    w_edges: dict[int, int] = {}
+    w_bboxes: dict[int, tuple[int, int, int, int]] = {}
     cur_label = 0
     for y in range(work_h):
         for x in range(work_w):
@@ -311,36 +333,52 @@ def build_speech_bubble_mask(orig_gray):
                 q: deque[tuple[int, int]] = deque([(y, x)])
                 w_labels[y, x] = cur_label
                 area = 0
-                touches = False
+                edge_bits = 0
+                min_y = max_y = y
+                min_x = max_x = x
                 while q:
                     cy, cx = q.popleft()
                     area += 1
-                    if cy == 0 or cy == work_h - 1 or cx == 0 or cx == work_w - 1:
-                        touches = True
+                    if cy == 0:
+                        edge_bits |= 1
+                    if cy == work_h - 1:
+                        edge_bits |= 2
+                    if cx == 0:
+                        edge_bits |= 4
+                    if cx == work_w - 1:
+                        edge_bits |= 8
+                    if cy < min_y:
+                        min_y = cy
+                    if cy > max_y:
+                        max_y = cy
+                    if cx < min_x:
+                        min_x = cx
+                    if cx > max_x:
+                        max_x = cx
                     for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
                         if 0 <= ny < work_h and 0 <= nx < work_w and is_white[ny, nx] and w_labels[ny, nx] == 0:
                             w_labels[ny, nx] = cur_label
                             q.append((ny, nx))
                 w_areas[cur_label] = area
-                if touches:
-                    w_touches_border.add(cur_label)
+                w_edges[cur_label] = edge_bits
+                w_bboxes[cur_label] = (min_y, max_y, min_x, max_x)
 
     # 2. Label small dark components (candidate text glyphs) and check if enclosed by one white label
     d_visited = np.zeros((work_h, work_w), dtype=bool)
     glyph_counts: dict[int, int] = {}
-    glyph_pixels_by_white: dict[int, list[tuple[int, int]]] = {}
+    glyph_area_sum: dict[int, int] = {}
     for y in range(work_h):
         for x in range(work_w):
             if is_dark[y, x] and not d_visited[y, x]:
                 q = deque([(y, x)])
                 d_visited[y, x] = True
-                pixels: list[tuple[int, int]] = []
+                area = 0
                 adj_white: set[int] = set()
                 min_y = max_y = y
                 min_x = max_x = x
                 while q:
                     cy, cx = q.popleft()
-                    pixels.append((cy, cx))
+                    area += 1
                     if cy < min_y:
                         min_y = cy
                     if cy > max_y:
@@ -356,29 +394,34 @@ def build_speech_bubble_mask(orig_gray):
                                 q.append((ny, nx))
                             elif w_labels[ny, nx] > 0:
                                 adj_white.add(int(w_labels[ny, nx]))
-                area = len(pixels)
                 bw = max_x - min_x + 1
                 bh = max_y - min_y + 1
-                # Text glyph heuristic: small dark stroke enclosed by a single interior white component
-                if 3 <= area <= 350 and bw <= 42 and bh <= 42 and len(adj_white) == 1:
-                    wl = next(iter(adj_white))
-                    if wl not in w_touches_border and 250 <= w_areas.get(wl, 0) <= (work_w * work_h * 0.25):
+                # Text glyph heuristic: small dark stroke surrounded by a candidate bubble white region
+                if 3 <= area <= 450 and bw <= 60 and bh <= 48 and len(adj_white) >= 1:
+                    # Pick the largest adjacent white component (ignores tiny counter-holes inside O/A/B/R)
+                    wl = max(adj_white, key=lambda lbl: w_areas.get(lbl, 0))
+                    wl_area = w_areas.get(wl, 0)
+                    edges_touched = bin(w_edges.get(wl, 0)).count("1")
+                    # Reject outer page margin (touches 3+ edges or > 18% of full page)
+                    if edges_touched < 3 and 220 <= wl_area <= (total_px * 0.18):
                         glyph_counts[wl] = glyph_counts.get(wl, 0) + 1
-                        glyph_pixels_by_white.setdefault(wl, []).extend(pixels)
+                        glyph_area_sum[wl] = glyph_area_sum.get(wl, 0) + area
 
-    # 3. Any interior white region containing >= 4 enclosed text glyphs is a speech bubble
-    bubble_small = np.zeros((work_h, work_w), dtype=np.uint8)
+    # 3. For each speech bubble (>= 5 enclosed glyphs & >= 3% ink density), solidly fill ALL interior holes
+    bubble_small = np.zeros((work_h, work_w), dtype=bool)
     for wl, count in glyph_counts.items():
-        if count >= 4:
-            bubble_small[w_labels == wl] = 255
-            for py, px in glyph_pixels_by_white.get(wl, ()):
-                bubble_small[py, px] = 255
-                # Include 1px anti-aliased fringe around letters
-                for ny, nx in ((py - 1, px), (py + 1, px), (py, px - 1), (py, px + 1)):
-                    if 0 <= ny < work_h and 0 <= nx < work_w:
-                        bubble_small[ny, nx] = 255
+        wl_area = max(1, w_areas.get(wl, 1))
+        ink_density = glyph_area_sum.get(wl, 0) / wl_area
+        if count >= 5 and ink_density >= 0.03:
+            y0, y1, x0, x1 = w_bboxes[wl]
+            sub = w_labels[y0 : y1 + 1, x0 : x1 + 1] == wl
+            filled = _fill_binary_holes(sub)
+            bubble_small[y0 : y1 + 1, x0 : x1 + 1] |= filled
 
-    bubble_full = Image.fromarray(bubble_small, mode="L").resize((w, h), Image.Resampling.BILINEAR)
+    # Slight 3x3 dilation (1px at 512w) eliminates anti-aliased edge bleed without spilling outside bubble
+    bubble_im = Image.fromarray((bubble_small.astype(np.uint8)) * 255, mode="L")
+    bubble_im = bubble_im.filter(ImageFilter.MaxFilter(3))
+    bubble_full = bubble_im.resize((w, h), Image.Resampling.BILINEAR)
     return np.asarray(bubble_full, dtype=np.float32) / 255.0
 
 
