@@ -99,6 +99,9 @@ export function JobsDrawer({
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [consoleOverrides, setConsoleOverrides] = useState<Record<string, boolean>>({});
   const [reencodeJobId, setReencodeJobId] = useState<string | null>(null);
+  const [controlsOpen, setControlsOpen] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 || jobs.length === 0 : true,
+  );
   const [showDirBatch, setShowDirBatch] = useState(false);
   const [dirPath, setDirPath] = useState("");
   const [dirRecursive, setDirRecursive] = useState(true);
@@ -250,156 +253,192 @@ export function JobsDrawer({
         )}
 
         <div className="jobs-drawer-actions">
-          <div style={{ width: "100%" }}>
-            <div
-              style={{
-                fontSize: "0.78rem",
-                fontWeight: 600,
-                color: "var(--text-muted)",
-                marginBottom: "0.35rem",
-              }}
-            >
-              GPU Policy for New Jobs
+          <div className="colab-studio-summary" style={{ width: "100%" }}>
+            <div className="colab-studio-summary-text">
+              <span className="colab-studio-pill">
+                {activeModeLabel} · {activeRichness.shortLabel}
+              </span>
             </div>
-            <div className="segmented">
-              {GPU_MODE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  className={`btn ${gpuMode === opt.value ? "btn-active" : ""}`}
-                  style={{ padding: "0.32rem 0.5rem", fontSize: "0.8rem" }}
-                  title={opt.desc}
-                  onClick={() => onGpuModeChange(opt.value)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div style={{ width: "100%" }}>
-            <div
-              style={{
-                fontSize: "0.78rem",
-                fontWeight: 600,
-                color: "var(--text-muted)",
-                marginBottom: "0.35rem",
-              }}
-            >
-              Colorization Richness: <strong>{activeRichness.label}</strong> ({activeRichness.speed})
-            </div>
-            <div className="segmented richness-segmented">
-              {COLORIZE_MODE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  className={`btn ${colorizeMode === opt.value ? "btn-active" : ""}`}
-                  style={{ padding: "0.32rem 0.45rem", fontSize: "0.76rem" }}
-                  title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
-                  onClick={() => onColorizeModeChange(opt.value)}
-                >
-                  {opt.shortLabel}
-                </button>
-              ))}
-            </div>
-            <div style={{ fontSize: "0.74rem", color: "var(--text-muted)", marginTop: "0.28rem" }}>
-              {activeRichness.desc}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!colabAvailable || uploading}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            {uploading ? "Working…" : `Upload (${activeModeLabel} · ${activeRichness.shortLabel})`}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            disabled={!colabAvailable || uploading}
-            onClick={() => folderInputRef.current?.click()}
-            title="Upload all comics from a local folder"
-          >
-            Local Folder
-          </button>
-          <button
-            type="button"
-            className={`btn ${showDirBatch ? "btn-active" : ""}`}
-            disabled={!colabAvailable || uploading}
-            onClick={() => {
-              const next = !showDirBatch;
-              setShowDirBatch(next);
-              if (next) void onRefreshDirectories();
-            }}
-          >
-            Server Folder
-          </button>
-          <label className="skip-dup-toggle" style={{ width: "100%" }}>
-            <input
-              type="checkbox"
-              checked={skipExistingUploads}
-              onChange={(e) => onSkipExistingUploadsChange(e.target.checked)}
-            />
-            <span>Skip already-uploaded files</span>
-          </label>
-
-          {showDirBatch && (
-            <div className="colab-dir-panel" style={{ width: "100%" }}>
-              {directories.length > 0 && (
-                <select
-                  className="btn"
-                  style={{ width: "100%", marginBottom: "0.35rem", fontSize: "0.78rem" }}
-                  value={directories.some((d) => d.path === dirPath) ? dirPath : ""}
-                  onChange={(e) => {
-                    if (e.target.value) setDirPath(e.target.value);
-                  }}
-                >
-                  <option value="">Select discovered folder…</option>
-                  {directories.map((d) => (
-                    <option key={d.path} value={d.path}>
-                      {d.label} ({d.comic_count})
-                    </option>
-                  ))}
-                </select>
-              )}
-              <input
-                type="text"
-                className="search-input"
-                style={{ width: "100%", marginBottom: "0.35rem", fontSize: "0.8rem" }}
-                placeholder="/path/to/manga/folder"
-                value={dirPath}
-                onChange={(e) => setDirPath(e.target.value)}
-              />
-              <div className="colab-dir-flags" style={{ marginBottom: "0.4rem" }}>
-                <label className="skip-dup-toggle">
-                  <input
-                    type="checkbox"
-                    checked={dirRecursive}
-                    onChange={(e) => setDirRecursive(e.target.checked)}
-                  />
-                  <span>Recursive</span>
-                </label>
-                <label className="skip-dup-toggle">
-                  <input
-                    type="checkbox"
-                    checked={dirSkipEncoded}
-                    onChange={(e) => setDirSkipEncoded(e.target.checked)}
-                  />
-                  <span>Skip encoded</span>
-                </label>
-              </div>
+            <div className="colab-studio-summary-actions">
               <button
                 type="button"
                 className="btn btn-primary"
-                style={{ width: "100%", fontSize: "0.8rem" }}
-                disabled={!colabAvailable || uploading || !dirPath.trim()}
-                onClick={() => void handleConvertDir()}
+                style={{ padding: "0.28rem 0.6rem", fontSize: "0.78rem" }}
+                disabled={!colabAvailable || uploading}
+                onClick={() => fileInputRef.current?.click()}
               >
-                Convert All in Directory ({activeRichness.shortLabel})
+                {uploading ? "Working…" : "Upload"}
+              </button>
+              <button
+                type="button"
+                className={`btn ${controlsOpen ? "btn-active" : ""}`}
+                style={{ padding: "0.28rem 0.6rem", fontSize: "0.78rem" }}
+                aria-expanded={controlsOpen}
+                onClick={() => setControlsOpen((v) => !v)}
+              >
+                {controlsOpen ? "Hide ▴" : "Options ▾"}
               </button>
             </div>
+          </div>
+
+          {controlsOpen && (
+            <>
+              <div style={{ width: "100%" }}>
+                <div
+                  style={{
+                    fontSize: "0.78rem",
+                    fontWeight: 600,
+                    color: "var(--text-muted)",
+                    marginBottom: "0.35rem",
+                  }}
+                >
+                  GPU Policy for New Jobs
+                </div>
+                <div className="segmented gpu-segmented">
+                  {GPU_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`btn ${gpuMode === opt.value ? "btn-active" : ""}`}
+                      style={{ padding: "0.32rem 0.5rem", fontSize: "0.8rem" }}
+                      title={opt.desc}
+                      onClick={() => onGpuModeChange(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ width: "100%" }}>
+                <div
+                  style={{
+                    fontSize: "0.78rem",
+                    fontWeight: 600,
+                    color: "var(--text-muted)",
+                    marginBottom: "0.35rem",
+                  }}
+                >
+                  Colorization Richness: <strong>{activeRichness.label}</strong> ({activeRichness.speed})
+                </div>
+                <div className="segmented richness-segmented">
+                  {COLORIZE_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`btn ${colorizeMode === opt.value ? "btn-active" : ""}`}
+                      style={{ padding: "0.32rem 0.5rem", fontSize: "0.78rem" }}
+                      title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
+                      onClick={() => onColorizeModeChange(opt.value)}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ fontSize: "0.74rem", color: "var(--text-muted)", marginTop: "0.28rem" }}>
+                  {activeRichness.desc}
+                </div>
+              </div>
+
+              <div className="colab-studio-actions" style={{ width: "100%" }}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!colabAvailable || uploading}
+                  onClick={() => folderInputRef.current?.click()}
+                  title="Upload all comics from a local folder"
+                >
+                  Local Folder
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${showDirBatch ? "btn-active" : ""}`}
+                  disabled={!colabAvailable || uploading}
+                  onClick={() => {
+                    const next = !showDirBatch;
+                    setShowDirBatch(next);
+                    if (next) void onRefreshDirectories();
+                  }}
+                >
+                  Server Folder
+                </button>
+                <label className="skip-dup-toggle">
+                  <input
+                    type="checkbox"
+                    checked={skipExistingUploads}
+                    onChange={(e) => onSkipExistingUploadsChange(e.target.checked)}
+                  />
+                  <span>Skip uploaded</span>
+                </label>
+              </div>
+
+              {showDirBatch && (
+                <div className="colab-dir-panel" style={{ width: "100%" }}>
+                  {directories.length > 0 && (
+                    <select
+                      className="btn"
+                      style={{ width: "100%", marginBottom: "0.35rem", fontSize: "0.78rem" }}
+                      value={directories.some((d) => d.path === dirPath) ? dirPath : ""}
+                      onChange={(e) => {
+                        if (e.target.value) setDirPath(e.target.value);
+                      }}
+                    >
+                      <option value="">Select discovered folder…</option>
+                      {directories.map((d) => (
+                        <option key={d.path} value={d.path}>
+                          {d.label} ({d.comic_count})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <input
+                    type="text"
+                    className="search-input"
+                    style={{ width: "100%", marginBottom: "0.35rem", fontSize: "0.8rem" }}
+                    placeholder="/path/to/manga/folder"
+                    value={dirPath}
+                    onChange={(e) => setDirPath(e.target.value)}
+                  />
+                  <div className="colab-dir-flags" style={{ marginBottom: "0.4rem" }}>
+                    <label className="skip-dup-toggle">
+                      <input
+                        type="checkbox"
+                        checked={dirRecursive}
+                        onChange={(e) => setDirRecursive(e.target.checked)}
+                      />
+                      <span>Recursive</span>
+                    </label>
+                    <label className="skip-dup-toggle">
+                      <input
+                        type="checkbox"
+                        checked={dirSkipEncoded}
+                        onChange={(e) => setDirSkipEncoded(e.target.checked)}
+                      />
+                      <span>Skip encoded</span>
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ width: "100%", fontSize: "0.8rem" }}
+                    disabled={!colabAvailable || uploading || !dirPath.trim()}
+                    onClick={() => void handleConvertDir()}
+                  >
+                    Convert All in Directory ({activeRichness.shortLabel})
+                  </button>
+                </div>
+              )}
+
+              {notifPermission === "default" && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void requestDesktopNotifications()}
+                >
+                  Enable Alerts
+                </button>
+              )}
+            </>
           )}
 
           <input
@@ -429,16 +468,6 @@ export function JobsDrawer({
               }
             }}
           />
-
-          {notifPermission === "default" && (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => void requestDesktopNotifications()}
-            >
-              Enable Alerts
-            </button>
-          )}
         </div>
 
         <div className="jobs-list">

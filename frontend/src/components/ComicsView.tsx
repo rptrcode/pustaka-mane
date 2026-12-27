@@ -95,12 +95,17 @@ export function ComicsView({
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [studioOpen, setStudioOpen] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true,
+  );
   const [reencodeOpenId, setReencodeOpenId] = useState<string | null>(null);
   const [showDirPanel, setShowDirPanel] = useState(false);
   const [dirPath, setDirPath] = useState("");
   const [dirRecursive, setDirRecursive] = useState(true);
   const [dirSkipEncoded, setDirSkipEncoded] = useState(true);
   const lang = settings.ui_language ?? "kn";
+
+  const activeGpuLabel = GPU_MODE_OPTIONS.find((g) => g.value === gpuMode)?.label ?? "L4 only";
 
   useEffect(() => {
     if (!dirPath && directories.length > 0) {
@@ -184,143 +189,171 @@ export function ComicsView({
       {error && <div className="banner error">{error}</div>}
 
       {colabAvailable && (
-        <section className="colab-studio-bar" aria-label="Colab comic colorization controls">
-          <div className="colab-studio-row">
-            <div className="colab-studio-group" style={{ flex: "1 1 320px" }}>
-              <div className="colab-studio-label">
-                Colorization Richness: <strong>{activeRichness.label}</strong> ({activeRichness.speed})
-              </div>
-              <div className="segmented richness-segmented">
-                {COLORIZE_MODE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    className={`btn ${colorizeMode === opt.value ? "btn-active" : ""}`}
-                    style={{ padding: "0.3rem 0.5rem", fontSize: "0.8rem" }}
-                    title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
-                    onClick={() => onColorizeModeChange(opt.value)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-              <div className="colab-studio-hint">{activeRichness.desc}</div>
+        <section
+          className={`colab-studio-bar ${studioOpen ? "colab-studio-open" : "colab-studio-collapsed"}`}
+          aria-label="Colab comic colorization controls"
+        >
+          <div className="colab-studio-summary">
+            <div className="colab-studio-summary-text">
+              <strong>Colab Studio</strong>
+              <span className="colab-studio-pill">
+                {activeRichness.shortLabel} · {activeGpuLabel}
+              </span>
             </div>
-
-            <div className="colab-studio-group" style={{ flex: "0 1 250px" }}>
-              <div className="colab-studio-label">GPU Policy</div>
-              <div className="segmented">
-                {GPU_MODE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    className={`btn ${gpuMode === opt.value ? "btn-active" : ""}`}
-                    style={{ padding: "0.3rem 0.45rem", fontSize: "0.78rem" }}
-                    onClick={() => onGpuModeChange(opt.value)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+            <div className="colab-studio-summary-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ padding: "0.3rem 0.65rem", fontSize: "0.8rem" }}
+                disabled={busy}
+                onClick={() => colabInputRef.current?.click()}
+              >
+                Upload &amp; Colorize
+              </button>
+              <button
+                type="button"
+                className={`btn ${studioOpen ? "btn-active" : ""}`}
+                style={{ padding: "0.3rem 0.65rem", fontSize: "0.8rem" }}
+                aria-expanded={studioOpen}
+                onClick={() => setStudioOpen((v) => !v)}
+              >
+                {studioOpen ? "Hide ▴" : "Options ▾"}
+              </button>
             </div>
           </div>
 
-          <div className="colab-studio-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy}
-              onClick={() => colabInputRef.current?.click()}
-            >
-              Upload &amp; Colorize ({activeRichness.shortLabel})
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => folderInputRef.current?.click()}
-              title="Pick a local folder of .cbz/.cbr/.cb7 files to upload and colorize"
-            >
-              Upload Local Folder
-            </button>
-            <button
-              type="button"
-              className={`btn ${showDirPanel ? "btn-active" : ""}`}
-              disabled={busy}
-              onClick={() => {
-                const next = !showDirPanel;
-                setShowDirPanel(next);
-                if (next) void onRefreshDirectories();
-              }}
-            >
-              Convert Server Directory
-            </button>
-            <label className="skip-dup-toggle">
-              <input
-                type="checkbox"
-                checked={skipExistingUploads}
-                onChange={(e) => onSkipExistingUploadsChange(e.target.checked)}
-              />
-              <span>Skip already-uploaded files</span>
-            </label>
-          </div>
-
-          {showDirPanel && (
-            <div className="colab-dir-panel">
-              <div className="colab-dir-controls">
-                {directories.length > 0 && (
-                  <select
-                    className="btn"
-                    value={directories.some((d) => d.path === dirPath) ? dirPath : ""}
-                    onChange={(e) => {
-                      if (e.target.value) setDirPath(e.target.value);
-                    }}
-                    aria-label="Known comic directories"
-                  >
-                    <option value="">Select discovered folder…</option>
-                    {directories.map((d) => (
-                      <option key={d.path} value={d.path}>
-                        {d.label} ({d.comic_count} comic{d.comic_count === 1 ? "" : "s"})
-                      </option>
+          {studioOpen && (
+            <>
+              <div className="colab-studio-row">
+                <div className="colab-studio-group" style={{ flex: "1 1 320px" }}>
+                  <div className="colab-studio-label">
+                    Colorization Richness: <strong>{activeRichness.label}</strong> ({activeRichness.speed})
+                  </div>
+                  <div className="segmented richness-segmented">
+                    {COLORIZE_MODE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`btn ${colorizeMode === opt.value ? "btn-active" : ""}`}
+                        style={{ padding: "0.3rem 0.55rem", fontSize: "0.8rem" }}
+                        title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
+                        onClick={() => onColorizeModeChange(opt.value)}
+                      >
+                        {opt.label}
+                      </button>
                     ))}
-                  </select>
-                )}
-                <input
-                  type="text"
-                  className="search-input"
-                  style={{ flex: "1 1 260px" }}
-                  placeholder="/path/to/manga/folder"
-                  value={dirPath}
-                  onChange={(e) => setDirPath(e.target.value)}
-                />
+                  </div>
+                  <div className="colab-studio-hint">{activeRichness.desc}</div>
+                </div>
+
+                <div className="colab-studio-group" style={{ flex: "0 1 250px" }}>
+                  <div className="colab-studio-label">GPU Policy</div>
+                  <div className="segmented gpu-segmented">
+                    {GPU_MODE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`btn ${gpuMode === opt.value ? "btn-active" : ""}`}
+                        style={{ padding: "0.3rem 0.5rem", fontSize: "0.78rem" }}
+                        onClick={() => onGpuModeChange(opt.value)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="colab-studio-actions">
                 <button
                   type="button"
-                  className="btn btn-primary"
-                  disabled={busy || !dirPath.trim()}
-                  onClick={() => void handleConvertDirSubmit()}
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => folderInputRef.current?.click()}
+                  title="Pick a local folder of .cbz/.cbr/.cb7 files to upload and colorize"
                 >
-                  Convert All ({activeRichness.shortLabel})
+                  Local Folder
                 </button>
-              </div>
-              <div className="colab-dir-flags">
+                <button
+                  type="button"
+                  className={`btn ${showDirPanel ? "btn-active" : ""}`}
+                  disabled={busy}
+                  onClick={() => {
+                    const next = !showDirPanel;
+                    setShowDirPanel(next);
+                    if (next) void onRefreshDirectories();
+                  }}
+                >
+                  Server Directory
+                </button>
                 <label className="skip-dup-toggle">
                   <input
                     type="checkbox"
-                    checked={dirRecursive}
-                    onChange={(e) => setDirRecursive(e.target.checked)}
+                    checked={skipExistingUploads}
+                    onChange={(e) => onSkipExistingUploadsChange(e.target.checked)}
                   />
-                  <span>Include subdirectories</span>
-                </label>
-                <label className="skip-dup-toggle">
-                  <input
-                    type="checkbox"
-                    checked={dirSkipEncoded}
-                    onChange={(e) => setDirSkipEncoded(e.target.checked)}
-                  />
-                  <span>Skip comics already encoded as {activeRichness.label}</span>
+                  <span>Skip already-uploaded</span>
                 </label>
               </div>
-            </div>
+
+              {showDirPanel && (
+                <div className="colab-dir-panel">
+                  <div className="colab-dir-controls">
+                    {directories.length > 0 && (
+                      <select
+                        className="btn"
+                        value={directories.some((d) => d.path === dirPath) ? dirPath : ""}
+                        onChange={(e) => {
+                          if (e.target.value) setDirPath(e.target.value);
+                        }}
+                        aria-label="Known comic directories"
+                      >
+                        <option value="">Select discovered folder…</option>
+                        {directories.map((d) => (
+                          <option key={d.path} value={d.path}>
+                            {d.label} ({d.comic_count} comic{d.comic_count === 1 ? "" : "s"})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <input
+                      type="text"
+                      className="search-input"
+                      style={{ flex: "1 1 220px" }}
+                      placeholder="/path/to/manga/folder"
+                      value={dirPath}
+                      onChange={(e) => setDirPath(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={busy || !dirPath.trim()}
+                      onClick={() => void handleConvertDirSubmit()}
+                    >
+                      Convert All ({activeRichness.shortLabel})
+                    </button>
+                  </div>
+                  <div className="colab-dir-flags">
+                    <label className="skip-dup-toggle">
+                      <input
+                        type="checkbox"
+                        checked={dirRecursive}
+                        onChange={(e) => setDirRecursive(e.target.checked)}
+                      />
+                      <span>Include subdirectories</span>
+                    </label>
+                    <label className="skip-dup-toggle">
+                      <input
+                        type="checkbox"
+                        checked={dirSkipEncoded}
+                        onChange={(e) => setDirSkipEncoded(e.target.checked)}
+                      />
+                      <span>Skip already encoded ({activeRichness.shortLabel})</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+            </>
           )}
 
           <input
