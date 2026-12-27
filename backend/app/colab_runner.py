@@ -29,6 +29,7 @@ _BALANCE_RE = re.compile(r"Current balance:\s*([0-9]+(?:\.[0-9]+)?)", re.IGNOREC
 _RATE_RE = re.compile(r"Usage rate:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*hr", re.IGNORECASE)
 _ACTIVE_RE = re.compile(r"Active assignments:\s*(\d+)", re.IGNORECASE)
 _DL_CHUNKS_RE = re.compile(r"^PUSTAKA_DL_CHUNKS\s+(\d+)$")
+_SESSION_LINE_RE = re.compile(r"^\[([^\]]+)\]\s+(\S+)")
 _TOKEN_PARAM_RE = re.compile(r"(colab-runtime-proxy-token=)[^&\s'\"]+", re.IGNORECASE)
 _HF_TOKEN_RE = re.compile(r"\bhf_[A-Za-z0-9]{10,}\b")
 _HF_ENV_RE = re.compile(r"(HF_TOKEN=)[^\s'\"]+")
@@ -119,6 +120,26 @@ class ColabUsageInfo:
     raw_output: str = ""
     fetched_at: str = ""
     error: str | None = None
+
+
+def parse_colab_sessions(output: str) -> list[tuple[str, str]]:
+    """Parse `colab sessions` output into `(tag, endpoint_or_name)` pairs.
+
+    Example line:
+        `[?] gpu-l4-s-ut-ass1a0-1u1nmvfjh168k | Hardware: L4 | Shape: Standard | Variant: GPU`
+    Returns `[('?', 'gpu-l4-s-ut-ass1a0-1u1nmvfjh168k')]`.
+    """
+    sessions: list[tuple[str, str]] = []
+    for raw in output.splitlines():
+        m = _SESSION_LINE_RE.match(raw.strip())
+        if not m:
+            continue
+        tag = m.group(1).strip()
+        target = m.group(2).strip()
+        if tag.lower() == "colab":
+            continue
+        sessions.append((tag, target))
+    return sessions
 
 
 def parse_colab_usage(output: str, *, fetched_at: str = "") -> ColabUsageInfo:
@@ -222,13 +243,66 @@ class ColabComicRunner:
             return
         colab_exe, session_name = active
         try:
-            self._invoke(
+            proc = self._invoke(
                 [colab_exe, "stop", "-s", session_name],
                 label="stop runtime (shutdown)",
                 timeout_sec=15.0,
             )
+            if proc.returncode != 0:
+                self._cleanup_orphaned_sessions(colab_exe)
         except Exception as exc:  # pragma: no cover - defensive cleanup
             _LOG.warning("Failed to stop Colab session %s on shutdown: %s", session_name, exc)
+
+    def _cleanup_orphaned_sessions(
+        self,
+        colab_exe: str,
+        *,
+        on_log: Callable[[str], None] | None = None,
+        debug_logger: _ColabDebugLogger | None = None,
+    ) -> int:
+        """Detect and terminate untracked `[?]` or stale `<session_prefix>-*` Colab runtimes.
+
+        Must be called while holding `_exclusive_session_lock` so active Pustaka sessions are
+        never disturbed.
+        """
+        prefix = f"{self._config.colab.session_prefix}-"
+        try:
+            proc = self._invoke(
+                [colab_exe, "sessions"],
+                label="list sessions",
+                timeout_sec=15.0,
+                debug_logger=debug_logger,
+            )
+        except Exception as exc:  # pragma: no cover - defensive guard
+            _LOG.warning("Failed to list Colab sessions for orphan cleanup: %s", exc)
+            return 0
+        if proc.returncode != 0:
+            return 0
+
+        stopped = 0
+        for tag, target in parse_colab_sessions(proc.stdout or ""):
+            is_untracked = tag == "?"
+            is_stale_pustaka = tag.startswith(prefix) or target.startswith(prefix)
+            if not (is_untracked or is_stale_pustaka):
+                continue
+            stop_target = target if is_untracked else (tag if tag.startswith(prefix) else target)
+            try:
+                stop_proc = self._invoke(
+                    [colab_exe, "stop", "-s", stop_target],
+                    label=f"stop orphaned {stop_target}",
+                    timeout_sec=20.0,
+                    debug_logger=debug_logger,
+                )
+                if stop_proc.returncode == 0:
+                    stopped += 1
+                    msg = f"[colab] Terminated orphaned session '{stop_target}'"
+                    if debug_logger is not None:
+                        debug_logger.write(msg)
+                    if on_log:
+                        on_log(msg)
+            except Exception as exc:  # pragma: no cover - defensive cleanup
+                _LOG.warning("Failed to terminate orphaned Colab session %s: %s", stop_target, exc)
+        return stopped
 
     @contextmanager
     def _exclusive_session_lock(self) -> Iterator[None]:
@@ -771,16 +845,29 @@ class ColabComicRunner:
                     if on_log:
                         on_log(start_line)
 
+                # 0.5 Pre-flight cleanup of any untracked `[?]` or stale `pustaka-*` Colab runtimes
+                self._cleanup_orphaned_sessions(
+                    colab_exe,
+                    on_log=on_log,
+                    debug_logger=debug_logger,
+                )
+
                 # 1. Provision GPU runtime (wrapped in outer try/finally so ANY error, timeout,
                 #    or cancellation after attempting `colab new` ALWAYS closes the Colab session)
                 def _defensive_stop() -> None:
                     try:
-                        self._invoke(
+                        proc = self._invoke(
                             [colab_exe, "stop", "-s", session_name],
                             label="stop timed-out runtime",
                             timeout_sec=15.0,
                             debug_logger=debug_logger,
                         )
+                        if proc.returncode != 0:
+                            self._cleanup_orphaned_sessions(
+                                colab_exe,
+                                on_log=on_log,
+                                debug_logger=debug_logger,
+                            )
                     except Exception:
                         pass
 
@@ -910,6 +997,16 @@ class ColabComicRunner:
                                     break
                             except Exception as exc:  # pragma: no cover - defensive cleanup
                                 _LOG.warning("Failed to stop Colab session %s: %s", session_name, exc)
+                        if not closed:
+                            # If `colab new` was cancelled/timed out before local registration,
+                            # the remote VM appears as an untracked `[?]` endpoint in `colab sessions`.
+                            orphans_stopped = self._cleanup_orphaned_sessions(
+                                colab_exe,
+                                on_log=on_log,
+                                debug_logger=debug_logger,
+                            )
+                            if orphans_stopped > 0:
+                                closed = True
                         if on_log:
                             on_log(
                                 f"[colab] Closed session '{session_name}'"

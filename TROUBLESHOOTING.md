@@ -79,3 +79,11 @@ Format for each entry: **Symptoms → Root Cause → Fix → Prevention / Verifi
 - **Root Cause:** Calling `pipe.enable_attention_slicing()` after `pipe.load_ip_adapter(...)` replaces `IPAdapterAttnProcessor2_0` with `SlicedAttnProcessor`, which cannot accept IP-Adapter's `(text_embeds, image_embeds)` tuple.
 - **Fix:** Removed `pipe.enable_attention_slicing()` in [colab/colorize_comic.py](colab/colorize_comic.py) and used `pipe.enable_vae_slicing()` instead (safe with IP-Adapter; SD1.5 uses < 6 GB VRAM on T4/L4).
 - **Prevention / Verification:** Verified with live 2-page Colab sample (`Page 4` color ref + `Page 24` B&W) and `pytest`.
+
+
+### Orphaned `[?]` Colab session keeps burning CU and `colab stop --all` reports `No active sessions.`
+
+- **Symptoms:** `colab usage` shows `Active assignments: 1` (e.g. `2.73/hr`), new L4 jobs fail with `Allocation refused (precondition failed)`, `colab stop --all` prints `[colab] No active sessions.`, and `colab sessions` lists `[?] gpu-l4-s-...`.
+- **Root Cause:** When `colab new -s <name>` times out or is interrupted **after** Google assigns the GPU VM but **before** `google-colab-cli` saves `<name>` in its local session registry, the remote VM becomes an untracked `[?]` assignment. `colab stop --all` only stops locally tracked sessions, whereas `colab stop -s <endpoint_id>` terminates the remote endpoint directly.
+- **Fix:** [colab_runner.py](backend/app/colab_runner.py) now parses `colab sessions` (`parse_colab_sessions`) and automatically terminates untracked `[?]` endpoints and stale `pustaka-*` sessions via `colab stop -s <target>` in pre-flight before `colab new`, on provision timeout, and in `finally:` teardown if named `colab stop` fails.
+- **Prevention / Verification:** Covered by `test_colab_orphan_untracked_session_detection_and_cleanup` in [test_colab_jobs.py](backend/tests/test_colab_jobs.py).

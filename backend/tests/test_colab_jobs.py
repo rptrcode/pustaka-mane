@@ -1071,3 +1071,66 @@ def test_colab_always_stops_session_on_cancel_upload_error_and_exec_error(tmp_pa
     except ColabRunnerError:
         pass
     assert any(c[1] == "stop" for c in calls_exec_err)
+
+
+def test_colab_orphan_untracked_session_detection_and_cleanup(tmp_path: Path) -> None:
+    from backend.app.colab_runner import ColabRunnerError, parse_colab_sessions
+
+    sample = (
+        "[?] gpu-l4-s-ut-ass1a0-1u1nmvfjh168k | Hardware: L4 | Shape: Standard | Variant: GPU\n"
+        "[pustaka-20261227-220000-abc123] gpu-l4-s-old | Hardware: L4\n"
+        "[other-user-session] gpu-t4-s-keep | Hardware: T4\n"
+    )
+    parsed = parse_colab_sessions(sample)
+    assert parsed == [
+        ("?", "gpu-l4-s-ut-ass1a0-1u1nmvfjh168k"),
+        ("pustaka-20261227-220000-abc123", "gpu-l4-s-old"),
+        ("other-user-session", "gpu-t4-s-keep"),
+    ]
+
+    cbz_bytes = _make_sample_cbz_bytes()
+    worker_script = tmp_path / "colorize_comic.py"
+    worker_script.write_text("# mock\n", encoding="utf-8")
+    in_file = tmp_path / "comic.cbz"
+    in_file.write_bytes(cbz_bytes)
+
+    stopped_targets: list[str] = []
+
+    def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        sub = cmd[1]
+        if sub == "sessions":
+            return subprocess.CompletedProcess(cmd, 0, sample, "")
+        if sub == "stop":
+            target = cmd[cmd.index("-s") + 1]
+            stopped_targets.append(target)
+            # Simulate named session not in local registry, but raw endpoint ID succeeds
+            if target.startswith("pustaka-2026") and target != "pustaka-20261227-220000-abc123":
+                return subprocess.CompletedProcess(cmd, 1, "", "Session not found")
+            return subprocess.CompletedProcess(cmd, 0, "Session terminated.", "")
+        if sub == "new":
+            return subprocess.CompletedProcess(cmd, 1, "", "Provision failed")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    cfg = AppConfig(
+        paths=PathsConfig(data_dir=str(tmp_path / "data")),
+        colab=ColabConfig(
+            enabled=True,
+            cli_binary="colab",
+            worker_script=str(worker_script),
+            provision_retries=0,
+            heartbeat_interval_sec=0,
+        ),
+        base_dir=tmp_path,
+    )
+    runner = ColabComicRunner(cfg, cmd_runner=fake_cmd, sleep_fn=lambda _: None)
+    try:
+        runner.colorize_comic(input_path=in_file, output_path=tmp_path / "out.cbz")
+        raise AssertionError("Expected ColabRunnerError")
+    except ColabRunnerError:
+        pass
+
+    # Untracked [?] endpoint and stale pustaka-* session must be stopped; unrelated session untouched
+    assert "gpu-l4-s-ut-ass1a0-1u1nmvfjh168k" in stopped_targets
+    assert "pustaka-20261227-220000-abc123" in stopped_targets
+    assert "other-user-session" not in stopped_targets
+    assert "gpu-t4-s-keep" not in stopped_targets
