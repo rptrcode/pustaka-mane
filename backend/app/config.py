@@ -52,10 +52,12 @@ class ColabConfig(BaseModel):
     provision_timeout_sec: int = 120
     upload_retries: int = 3
     upload_retry_wait_sec: int = 10
-    transfer_chunk_kb: int = 512
+    transfer_chunk_kb: int = 0
     heartbeat_interval_sec: int = 30
     session_prefix: str = "pustaka"
     worker_script: str = "./colab/colorize_comic.py"
+    debug_logs: bool = False
+    debug_log_dir: str = ""
 
 
 class AppConfig(BaseModel):
@@ -91,6 +93,12 @@ class AppConfig(BaseModel):
     @property
     def colab_worker_path(self) -> Path:
         return self.resolve_path(self.colab.worker_script)
+
+    @property
+    def colab_debug_log_path(self) -> Path:
+        if self.colab.debug_log_dir.strip():
+            return self.resolve_path(self.colab.debug_log_dir)
+        return self.data_path / "logs" / "colab"
 
 
 def detect_cbr_tool() -> str | None:
@@ -187,6 +195,16 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         env_overrides.setdefault("colab", {})["cli_binary"] = colab_cli
     if colab_gpu := os.environ.get("PUSTAKA_COLAB_GPU"):
         env_overrides.setdefault("colab", {})["default_gpu"] = colab_gpu
+    if colab_debug := os.environ.get("PUSTAKA_COLAB_DEBUG_LOGS"):
+        env_overrides.setdefault("colab", {})["debug_logs"] = colab_debug.lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+    if colab_debug_dir := os.environ.get("PUSTAKA_COLAB_DEBUG_LOG_DIR"):
+        env_overrides.setdefault("colab", {})["debug_log_dir"] = colab_debug_dir
+    if colab_chunk_kb := os.environ.get("PUSTAKA_COLAB_TRANSFER_CHUNK_KB"):
+        env_overrides.setdefault("colab", {})["transfer_chunk_kb"] = int(colab_chunk_kb)
 
     merged = _deep_merge(raw_data, env_overrides)
     if not merged.get("auth", {}).get("session_secret"):

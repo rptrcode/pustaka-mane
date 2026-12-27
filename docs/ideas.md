@@ -15,8 +15,14 @@ Uncommitted ideas and future enhancements live here so [roadmap.md](roadmap.md) 
 - **OPDS 1.2 / 2.0 Catalog Feed:** Expose `/opds` so e-ink devices and native apps (KOReader, Moon+ Reader, Panels) can browse and download directly from Pustaka Mane.
 - **Text-to-Speech (TTS) / Read Aloud:** Browser Web Speech API integration for reflowable books and Markdown with active sentence highlighting.
 - **In-Reader Dictionary / Lookup Popup:** Instant offline/online word definitions and Wikipedia lookup on text selection.
+- **Comic Colorization — 3-Page Quick Preview:** Colorize 3 representative B&W pages (early/mid/late) in ~15s before committing a full 200-page volume to Colab.
+- **Comic Reader — Instant B&W ↔ Colorized Toggle:** Link each `[Colorized]` copy to its source comic so a hotkey/button flips between original B&W and colorized on the exact same page.
+- **Colab PDF → EPUB / MOBI Conversion (`pdf_to_epub` / `pdf_to_mobi`):** Reuse the Colab job queue to run layout-aware AI conversion (`marker-pdf`, Docling, or MinerU) on scanned/multi-column/technical PDFs → clean reflowable `.epub` (via `ebooklib`/`pandoc`) and optional `.mobi` (via `calibre` `ebook-convert`), plus a fast local CPU path (`PyMuPDF` + `ebooklib`) for simple text-native PDFs.
 
 ## Long-Term Candidates
+
+- **Comic Colorization — Panel-by-Panel & Speech-Bubble Masking:** Segment manga panels with OpenCV so each panel is colorized independently (preventing cross-gutter color bleed), with explicit white speech-bubble/SFX masking.
+- **Comic Colorization — Reference-Guided Diffusion & Quality Presets:** Add a `Quality` preset using `ColorizeDiffusion` or `ControlNet Lineart + IP-Adapter` on Colab L4 (optionally feeding the comic's own official color pages as style/character references for consistent characters/vehicles), plus opt-in LAB palette matching from the comic's own color pages.
 
 - **Multi-user / Family Accounts:** Separate reading progress, shelves, highlights, and per-user library permissions.
 - **Calibre `metadata.db` Direct Import / Sync:** Optional importer for existing Calibre libraries beyond sidecar `metadata.opf`.

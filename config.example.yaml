@@ -44,7 +44,13 @@ colab:
   provision_timeout_sec: 120
   upload_retries: 3
   upload_retry_wait_sec: 10
-  transfer_chunk_kb: 512
+  # Optional chunked upload/download size in KiB (0 = disabled, direct single transfer).
+  # Set to e.g. 512-8192 if multi-MB transfers hit write timeouts or SSLEOFError.
+  transfer_chunk_kb: 0
   heartbeat_interval_sec: 30
   session_prefix: "pustaka"
   worker_script: "./colab/colorize_comic.py"
+  # Optional: write full, un-truncated, token-redacted per-job Colab transcripts to disk for debugging.
+  debug_logs: false
+  # Optional override directory; defaults to `<data_dir>/logs/colab` when empty.
+  debug_log_dir: ""
