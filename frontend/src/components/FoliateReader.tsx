@@ -5,6 +5,7 @@ import type {
   FoliateViewElement,
 } from "foliate-js/view.js";
 import { api } from "../api";
+import { useFullscreen } from "../hooks/useFullscreen";
 import type { AppSettings, BookSummary, FontFamily, ReaderTheme, ReadingMode } from "../types";
 
 interface FoliateReaderProps {
@@ -136,6 +137,8 @@ export function FoliateReader({
   const [showToc, setShowToc] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showControls, setShowControls] = useState(false);
+  const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
+    useFullscreen();
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -309,7 +312,14 @@ export function FoliateReader({
 
       <div className="topbar">
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", minWidth: 0 }}>
-          <button type="button" className="btn" onClick={onBack}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              void exitFullscreen();
+              onBack();
+            }}
+          >
             ← Library
           </button>
           <span
@@ -357,6 +367,16 @@ export function FoliateReader({
           >
             Aa
           </button>
+          {fsSupported && (
+            <button
+              type="button"
+              className={`btn ${isFullscreen ? "btn-active" : ""}`}
+              onClick={() => void toggleFullscreen()}
+              title="Toggle fullscreen (F)"
+            >
+              {isFullscreen ? "Exit Full" : "⛶"}
+            </button>
+          )}
         </div>
       </div>
 

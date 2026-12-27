@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import { useFullscreen } from "../hooks/useFullscreen";
 import type { BookSummary } from "../types";
 
 interface PdfReaderProps {
@@ -64,6 +65,8 @@ export function PdfReader({ book, onSaveProgress, onBack }: PdfReaderProps) {
   const [showOutline, setShowOutline] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
+    useFullscreen();
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -235,13 +238,13 @@ export function PdfReader({ book, onSaveProgress, onBack }: PdfReaderProps) {
     void renderPage();
   }, [renderPage]);
 
-  // Re-render on window resize for fit modes
+  // Re-render on window resize or fullscreen toggle for fit modes
   useEffect(() => {
     if (fitMode === "custom") return;
     const onResize = () => void renderPage();
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, [fitMode, renderPage]);
+  }, [fitMode, isFullscreen, renderPage]);
 
   // Persist reading progress when page changes
   useEffect(() => {
@@ -279,7 +282,14 @@ export function PdfReader({ book, onSaveProgress, onBack }: PdfReaderProps) {
 
       <div className="topbar">
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", minWidth: 0 }}>
-          <button type="button" className="btn" onClick={onBack}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              void exitFullscreen();
+              onBack();
+            }}
+          >
             ← Library
           </button>
           <span
@@ -338,6 +348,16 @@ export function PdfReader({ book, onSaveProgress, onBack }: PdfReaderProps) {
               onClick={() => setShowOutline((v) => !v)}
             >
               Outline
+            </button>
+          )}
+          {fsSupported && (
+            <button
+              type="button"
+              className={`btn ${isFullscreen ? "btn-active" : ""}`}
+              onClick={() => void toggleFullscreen()}
+              title="Toggle fullscreen (F)"
+            >
+              {isFullscreen ? "Exit Full" : "⛶"}
             </button>
           )}
         </div>

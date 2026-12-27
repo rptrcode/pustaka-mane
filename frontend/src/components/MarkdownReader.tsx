@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import MarkdownIt from "markdown-it";
+import { useFullscreen } from "../hooks/useFullscreen";
 import type { AppSettings, BookSummary, FontFamily, ReaderTheme } from "../types";
 
 interface MarkdownReaderProps {
@@ -59,6 +60,8 @@ export function MarkdownReader({
   const [showToc, setShowToc] = useState(false);
   const [showControls, setShowControls] = useState(false);
   const [percent, setPercent] = useState<number>(book.progress_percent || 0);
+  const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
+    useFullscreen();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const restoredRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
@@ -262,7 +265,14 @@ export function MarkdownReader({
 
       <div className="topbar">
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", minWidth: 0 }}>
-          <button type="button" className="btn" onClick={onBack}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              void exitFullscreen();
+              onBack();
+            }}
+          >
             ← Library
           </button>
           <span
@@ -297,6 +307,16 @@ export function MarkdownReader({
           >
             Aa
           </button>
+          {fsSupported && (
+            <button
+              type="button"
+              className={`btn ${isFullscreen ? "btn-active" : ""}`}
+              onClick={() => void toggleFullscreen()}
+              title="Toggle fullscreen (F)"
+            >
+              {isFullscreen ? "Exit Full" : "⛶"}
+            </button>
+          )}
         </div>
       </div>
 

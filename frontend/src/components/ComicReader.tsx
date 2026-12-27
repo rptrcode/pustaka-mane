@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { useFullscreen } from "../hooks/useFullscreen";
 import type {
   AppSettings,
   BookSummary,
@@ -47,6 +48,8 @@ export function ComicReader({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
+  const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
+    useFullscreen();
 
   const saveTimerRef = useRef<number | null>(null);
   const webtoonRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -187,7 +190,14 @@ export function ComicReader({
 
       <div className="topbar">
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", minWidth: 0 }}>
-          <button type="button" className="btn" onClick={onBack}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              void exitFullscreen();
+              onBack();
+            }}
+          >
             ← Library
           </button>
           <span
@@ -213,6 +223,16 @@ export function ComicReader({
           >
             Layout
           </button>
+          {fsSupported && (
+            <button
+              type="button"
+              className={`btn ${isFullscreen ? "btn-active" : ""}`}
+              onClick={() => void toggleFullscreen()}
+              title="Toggle fullscreen (F)"
+            >
+              {isFullscreen ? "Exit Full" : "⛶"}
+            </button>
+          )}
         </div>
       </div>
 
