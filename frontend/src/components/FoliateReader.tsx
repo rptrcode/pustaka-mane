@@ -196,6 +196,19 @@ export function FoliateReader({
               if (target?.closest("a, button, input, summary")) return;
               const sel = doc.getSelection?.();
               if (sel && sel.toString().length > 0) return;
+
+              if (settingsRef.current.reading_mode === "paginated") {
+                const winWidth = doc.defaultView?.innerWidth || window.innerWidth;
+                const relX = winWidth > 0 ? clickEv.clientX / winWidth : 0.5;
+                if (relX < 0.22) {
+                  void view.prev();
+                  return;
+                }
+                if (relX > 0.78) {
+                  void view.next();
+                  return;
+                }
+              }
               toggleRef.current();
             });
           }
@@ -402,6 +415,16 @@ export function FoliateReader({
       </div>
 
       <div className="foliate-main">
+        {(showToc || showSearch || showControls) && (
+          <div
+            className="reader-sheet-backdrop"
+            onClick={() => {
+              setShowToc(false);
+              setShowSearch(false);
+              setShowControls(false);
+            }}
+          />
+        )}
         {showToc && toc.length > 0 && (
           <aside className="reader-sidebar" aria-label="Table of contents">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>

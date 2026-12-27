@@ -309,6 +309,12 @@ export function ComicReader({
         </div>
 
         {showControls && (
+          <div
+            className="reader-sheet-backdrop"
+            onClick={() => setShowControls(false)}
+          />
+        )}
+        {showControls && (
           <aside className="reader-controls-drawer" aria-label="Comic layout controls">
             <div
               style={{

@@ -68,7 +68,7 @@ export function PdfReader({ book, onSaveProgress, onBack }: PdfReaderProps) {
   const [error, setError] = useState<string | null>(null);
   const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
     useFullscreen();
-  const { chromeVisible, reveal, barHoverProps } = useAutoHideChrome({
+  const { chromeVisible, reveal, toggle, barHoverProps } = useAutoHideChrome({
     pinned: showOutline,
   });
 
@@ -185,8 +185,9 @@ export function PdfReader({ book, onSaveProgress, onBack }: PdfReaderProps) {
       const page = await pdfDoc.getPage(currentPage);
       const baseViewport = page.getViewport({ scale: 1 });
       const stageRect = stageRef.current.getBoundingClientRect();
-      const availWidth = Math.max(320, stageRect.width - 32);
-      const availHeight = Math.max(320, stageRect.height - 32);
+      const pad = window.innerWidth <= 640 ? 12 : 32;
+      const availWidth = Math.max(260, stageRect.width - pad);
+      const availHeight = Math.max(260, stageRect.height - pad);
 
       let scale = zoom;
       if (fitMode === "fit-width") {
@@ -374,6 +375,12 @@ export function PdfReader({ book, onSaveProgress, onBack }: PdfReaderProps) {
 
       <div className="foliate-main">
         {showOutline && outline.length > 0 && (
+          <div
+            className="reader-sheet-backdrop"
+            onClick={() => setShowOutline(false)}
+          />
+        )}
+        {showOutline && outline.length > 0 && (
           <aside className="reader-sidebar" aria-label="PDF Outline">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <strong>Outline</strong>
@@ -391,7 +398,25 @@ export function PdfReader({ book, onSaveProgress, onBack }: PdfReaderProps) {
           </aside>
         )}
 
-        <div ref={stageRef} className="pdf-stage">
+        <div
+          ref={stageRef}
+          className="pdf-stage"
+          onClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest("a, button, input")) return;
+            const sel = window.getSelection?.();
+            if (sel && sel.toString().length > 0) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+            if (relX < 0.22) {
+              setCurrentPage((p) => Math.max(1, p - 1));
+            } else if (relX > 0.78) {
+              setCurrentPage((p) => (numPages > 0 ? Math.min(numPages, p + 1) : p));
+            } else {
+              toggle();
+            }
+          }}
+        >
           {loading && <div className="foliate-overlay">Loading PDF…</div>}
           {error && <div className="foliate-overlay error">{error}</div>}
           <div className="pdf-page-frame">

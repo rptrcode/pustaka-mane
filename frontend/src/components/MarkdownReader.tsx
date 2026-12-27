@@ -63,7 +63,7 @@ export function MarkdownReader({
   const [percent, setPercent] = useState<number>(book.progress_percent || 0);
   const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
     useFullscreen();
-  const { chromeVisible, reveal, barHoverProps } = useAutoHideChrome({
+  const { chromeVisible, reveal, toggle, barHoverProps } = useAutoHideChrome({
     pinned: showToc || showControls,
   });
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -329,6 +329,15 @@ export function MarkdownReader({
       </div>
 
       <div className="reader-layout">
+        {(showToc || showControls) && (
+          <div
+            className="reader-sheet-backdrop"
+            onClick={() => {
+              setShowToc(false);
+              setShowControls(false);
+            }}
+          />
+        )}
         {showToc && headings.length > 0 && (
           <aside className="reader-sidebar" aria-label="Table of contents">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -353,7 +362,16 @@ export function MarkdownReader({
           </aside>
         )}
 
-        <div className="reader-content-wrap">
+        <div
+          className="reader-content-wrap"
+          onClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest("a, button, input, summary, pre, code")) return;
+            const sel = window.getSelection?.();
+            if (sel && sel.toString().length > 0) return;
+            toggle();
+          }}
+        >
           <article
             className={`reader-article font-${settings.font_family}`}
             style={{
