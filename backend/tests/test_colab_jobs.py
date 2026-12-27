@@ -407,3 +407,13 @@ def test_colab_chunked_upload_and_download(tmp_path: Path) -> None:
     assert out_file.read_bytes() == cbz_bytes
     assert any("[upload] Chunk" in line for line in logs)
     assert any("[download] Chunk" in line for line in logs)
+
+
+def test_colab_token_redaction_and_default_chunk_kb() -> None:
+    from backend.app.colab_runner import redact_colab_tokens
+
+    assert ColabConfig().transfer_chunk_kb == 512
+    raw = "url: /api/contents/foo?authuser=0&colab-runtime-proxy-token=eyJhbGci.secret.sig (Caused by SSLError)"
+    redacted = redact_colab_tokens(raw)
+    assert "eyJhbGci" not in redacted
+    assert "colab-runtime-proxy-token=[REDACTED]" in redacted

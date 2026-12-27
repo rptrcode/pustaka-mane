@@ -43,6 +43,7 @@ colab:
   provision_retry_wait_sec: 60
   upload_retries: 3
   upload_retry_wait_sec: 10
+  transfer_chunk_kb: 512
   heartbeat_interval_sec: 30
   session_prefix: "pustaka"
   worker_script: "./colab/colorize_comic.py"

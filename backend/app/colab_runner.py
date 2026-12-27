@@ -24,8 +24,13 @@ _BALANCE_RE = re.compile(r"Current balance:\s*([0-9]+(?:\.[0-9]+)?)", re.IGNOREC
 _RATE_RE = re.compile(r"Usage rate:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*hr", re.IGNORECASE)
 _ACTIVE_RE = re.compile(r"Active assignments:\s*(\d+)", re.IGNORECASE)
 _DL_CHUNKS_RE = re.compile(r"^PUSTAKA_DL_CHUNKS\s+(\d+)$")
+_TOKEN_PARAM_RE = re.compile(r"(colab-runtime-proxy-token=)[^&\s'\"]+", re.IGNORECASE)
 
-DEFAULT_CHUNK_SIZE_BYTES = 3 * 1024 * 1024  # 3 MiB keeps base64 JSON well under colab's 30s write timeout
+DEFAULT_CHUNK_SIZE_BYTES = 512 * 1024  # 512 KiB (~680 KiB base64) stays well under colab's 30s write timeout
+
+
+def redact_colab_tokens(text: str) -> str:
+    return _TOKEN_PARAM_RE.sub(r"\1[REDACTED]", text)
 
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -115,12 +120,13 @@ class ColabComicRunner:
         *,
         cmd_runner: CommandRunner | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
-        chunk_size_bytes: int = DEFAULT_CHUNK_SIZE_BYTES,
+        chunk_size_bytes: int | None = None,
     ) -> None:
         self._config = config
         self._cmd_runner = cmd_runner
         self._sleep = sleep_fn
-        self._chunk_size_bytes = max(1, int(chunk_size_bytes))
+        cfg_chunk = max(64, int(config.colab.transfer_chunk_kb)) * 1024
+        self._chunk_size_bytes = max(1, int(chunk_size_bytes)) if chunk_size_bytes is not None else cfg_chunk
         self._usage_lock = threading.Lock()
         self._usage_cache: tuple[float, ColabUsageInfo] | None = None
 
@@ -183,7 +189,7 @@ class ColabComicRunner:
             if on_line and proc.stdout:
                 for raw in proc.stdout.splitlines():
                     if raw.strip():
-                        on_line(raw.strip())
+                        on_line(redact_colab_tokens(raw.strip()))
             return proc
 
         proc = subprocess.Popen(
@@ -251,7 +257,7 @@ class ColabComicRunner:
                 for raw in proc.stdout:
                     with lock:
                         timing["last_out"] = time.monotonic()
-                    line = raw.rstrip("\r\n")
+                    line = redact_colab_tokens(raw.rstrip("\r\n"))
                     if line:
                         if on_line:
                             on_line(line)
@@ -299,7 +305,7 @@ class ColabComicRunner:
             )
             if proc.returncode == 0:
                 return proc
-            detail = (proc.stderr or proc.stdout or "").strip()
+            detail = redact_colab_tokens((proc.stderr or proc.stdout or "").strip())
             last_err = ColabRunnerError(
                 f"Colab command failed ({label}, exit {proc.returncode}): {detail[-400:]}"
             )

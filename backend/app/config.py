@@ -51,6 +51,7 @@ class ColabConfig(BaseModel):
     provision_retry_wait_sec: int = 60
     upload_retries: int = 3
     upload_retry_wait_sec: int = 10
+    transfer_chunk_kb: int = 512
     heartbeat_interval_sec: int = 30
     session_prefix: str = "pustaka"
     worker_script: str = "./colab/colorize_comic.py"

@@ -17,9 +17,9 @@ Format for each entry: **Symptoms → Root Cause → Fix → Prevention / Verifi
 
 ---
 
-### Colab `upload` / `download` times out after 30s on large comic archives
+### Colab `upload` / `download` times out after 30s or hits `SSLEOFError` on multi-MB archives
 
-- **Symptoms:** Uploading a multi-megabyte comic (e.g., 16 MB `.cbr`) via `colab upload` fails after ~30 seconds with `Upload failed: ('Connection aborted.', TimeoutError('The write operation timed out'))`.
-- **Root Cause:** `google-colab-cli`'s `contents.py` uploads and downloads files as a single base64-encoded JSON HTTP payload via the Jupyter Contents API with a fixed ~30s socket write timeout and no `--timeout` CLI flag. A 16 MB archive expands to ~21 MB of JSON, exceeding the write timeout on typical upstream connections.
-- **Fix:** [colab_runner.py](backend/app/colab_runner.py) automatically splits files larger than **3 MiB** (`DEFAULT_CHUNK_SIZE_BYTES`) into 3 MiB parts before `colab upload`, uploads each chunk with retries and in-place console progress, and reassembles them on Colab via `colab exec`. The same 3 MiB chunking is applied in reverse for downloading large colorized `.cbz` outputs.
-- **Prevention / Verification:** Covered by `test_colab_chunked_upload_and_download` in [test_colab_jobs.py](backend/tests/test_colab_jobs.py); files `<= 3 MiB` continue using direct single-shot transfer.
+- **Symptoms:** Uploading a multi-megabyte comic (or even a 3 MiB chunk) via `colab upload` fails after 30s with `TimeoutError('The write operation timed out')` or `SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING]')`, while small files (e.g., 8 KB scripts) upload immediately.
+- **Root Cause:** `google-colab-cli`'s `contents.py` sends the entire file as a single base64-encoded JSON `PUT` via `requests.request(..., timeout=(30, 300))`. The 30s connect timeout also bounds socket writes during TLS upload, and Colab's proxy can reset large single `PUT` bodies over residential connections.
+- **Fix:** [colab_runner.py](backend/app/colab_runner.py) automatically splits transfers larger than `colab.transfer_chunk_kb` (default **512 KiB**, ~680 KiB base64 per request, configurable in `config.yaml`) into small parts for both `colab upload` and `colab download`, retries per chunk, reassembles on Colab/locally, and redacts `colab-runtime-proxy-token` from any error logs.
+- **Prevention / Verification:** Covered by `test_colab_chunked_upload_and_download` and `test_colab_token_redaction` in [test_colab_jobs.py](backend/tests/test_colab_jobs.py).
