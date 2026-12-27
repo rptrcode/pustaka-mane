@@ -27,6 +27,10 @@ _PCT_PROGRESS_RE = re.compile(r"\b\d{1,3}(?:\.\d+)?%")
 def _transient_line_kind(line: str) -> str | None:
     if line.startswith("[progress] "):
         return "progress"
+    if line.startswith("[upload] Chunk "):
+        return "upload_chunk"
+    if line.startswith("[download] Chunk "):
+        return "download_chunk"
     if "[colab hb]" in line:
         return "heartbeat"
     if _PCT_PROGRESS_RE.search(line) and (

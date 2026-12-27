@@ -319,3 +319,91 @@ def test_colab_usage_endpoint_and_console_quota_logging(tmp_path: Path) -> None:
         assert "[quota] Start: 99.59 CU" in done["log_tail"]
         assert "[quota] Runtime active (L4): 99.59 CU | rate=4.82/hr | active=1" in done["log_tail"]
         assert "[quota] End: 99.21 CU (-0.38 CU used)" in done["log_tail"]
+
+
+def test_colab_chunked_upload_and_download(tmp_path: Path) -> None:
+    cbz_bytes = _make_sample_cbz_bytes()
+    chunk_size = 512
+    assert len(cbz_bytes) > chunk_size * 2
+
+    uploaded_parts: dict[str, bytes] = {}
+    download_parts: list[bytes] = [
+        cbz_bytes[i : i + chunk_size] for i in range(0, len(cbz_bytes), chunk_size)
+    ]
+
+    def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        sub = cmd[1]
+        if sub == "upload":
+            local_p = Path(cmd[-2])
+            remote_p = cmd[-1]
+            uploaded_parts[remote_p] = local_p.read_bytes()
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        if sub == "exec":
+            code = input_text or ""
+            if "PUSTAKA_DL_CHUNKS" in code:
+                return subprocess.CompletedProcess(
+                    cmd, 0, f"PUSTAKA_DL_CHUNKS {len(download_parts)}\n", ""
+                )
+            if "Reassembled" in code:
+                return subprocess.CompletedProcess(cmd, 0, "[upload] Reassembled\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
+        if sub == "download":
+            remote_p = cmd[-2]
+            local_p = Path(cmd[-1])
+            idx = int(remote_p.rsplit("_", 1)[1].split(".")[0])
+            local_p.write_bytes(download_parts[idx])
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    lib_dir = tmp_path / "library"
+    upload_dir = tmp_path / "uploads"
+    data_dir = tmp_path / "data"
+    worker_script = tmp_path / "colorize_comic.py"
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    worker_script.write_text("# mock worker\n", encoding="utf-8")
+
+    cfg = AppConfig(
+        paths=PathsConfig(
+            library_dirs=[str(lib_dir)],
+            upload_dir=str(upload_dir),
+            data_dir=str(data_dir),
+        ),
+        scanner=ScannerConfig(scan_on_startup=False),
+        colab=ColabConfig(
+            enabled=True,
+            cli_binary="colab",
+            default_gpu="L4",
+            allow_t4_fallback=False,
+            provision_retries=0,
+            provision_retry_wait_sec=0,
+            upload_retries=0,
+            upload_retry_wait_sec=0,
+            heartbeat_interval_sec=0,
+            worker_script=str(worker_script),
+        ),
+        base_dir=tmp_path,
+    )
+    runner = ColabComicRunner(
+        cfg, cmd_runner=fake_cmd, sleep_fn=lambda _: None, chunk_size_bytes=chunk_size
+    )
+    in_file = tmp_path / "big.cbz"
+    out_file = tmp_path / "out.cbz"
+    in_file.write_bytes(cbz_bytes)
+
+    logs: list[str] = []
+    result = runner.colorize_comic(
+        input_path=in_file,
+        output_path=out_file,
+        on_log=logs.append,
+    )
+    assert result.gpu_used == "L4"
+    # Reassembled upload parts equal original bytes
+    part_keys = sorted(k for k in uploaded_parts if k.startswith("/content/.pustaka_up_"))
+    assert len(part_keys) == len(download_parts)
+    assert b"".join(uploaded_parts[k] for k in part_keys) == cbz_bytes
+    # Reassembled download equals original bytes
+    assert out_file.read_bytes() == cbz_bytes
+    assert any("[upload] Chunk" in line for line in logs)
+    assert any("[download] Chunk" in line for line in logs)

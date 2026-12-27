@@ -69,7 +69,31 @@ export function JobsDrawer({
 }: JobsDrawerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [consoleOverrides, setConsoleOverrides] = useState<Record<string, boolean>>({});
+  const [copiedJobId, setCopiedJobId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+
+  async function handleCopyLog(jobId: string, text: string) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopiedJobId(jobId);
+      window.setTimeout(() => {
+        setCopiedJobId((curr) => (curr === jobId ? null : curr));
+      }, 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | "unsupported">(
     typeof window !== "undefined" && "Notification" in window
       ? window.Notification.permission
@@ -344,19 +368,29 @@ export function JobsDrawer({
                     )}
 
                     {job.log_tail && (
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
-                        onClick={() =>
-                          setConsoleOverrides((prev) => ({
-                            ...prev,
-                            [job.id]: !showConsole,
-                          }))
-                        }
-                      >
-                        {showConsole ? "Hide Console" : "Console"}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
+                          onClick={() => void handleCopyLog(job.id, job.log_tail)}
+                        >
+                          {copiedJobId === job.id ? "Copied!" : "Copy Log"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: "0.22rem 0.55rem", fontSize: "0.78rem" }}
+                          onClick={() =>
+                            setConsoleOverrides((prev) => ({
+                              ...prev,
+                              [job.id]: !showConsole,
+                            }))
+                          }
+                        >
+                          {showConsole ? "Hide Console" : "Console"}
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -21,6 +23,9 @@ _PROGRESS_RE = re.compile(r"^PUSTAKA_PROGRESS\s+(\d+)\s+(\d+)\s+(\d+)$")
 _BALANCE_RE = re.compile(r"Current balance:\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 _RATE_RE = re.compile(r"Usage rate:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*hr", re.IGNORECASE)
 _ACTIVE_RE = re.compile(r"Active assignments:\s*(\d+)", re.IGNORECASE)
+_DL_CHUNKS_RE = re.compile(r"^PUSTAKA_DL_CHUNKS\s+(\d+)$")
+
+DEFAULT_CHUNK_SIZE_BYTES = 3 * 1024 * 1024  # 3 MiB keeps base64 JSON well under colab's 30s write timeout
 
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -110,10 +115,12 @@ class ColabComicRunner:
         *,
         cmd_runner: CommandRunner | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
+        chunk_size_bytes: int = DEFAULT_CHUNK_SIZE_BYTES,
     ) -> None:
         self._config = config
         self._cmd_runner = cmd_runner
         self._sleep = sleep_fn
+        self._chunk_size_bytes = max(1, int(chunk_size_bytes))
         self._usage_lock = threading.Lock()
         self._usage_cache: tuple[float, ColabUsageInfo] | None = None
 
@@ -307,6 +314,159 @@ class ColabComicRunner:
         assert last_err is not None
         raise last_err
 
+    def _upload_file(
+        self,
+        colab_exe: str,
+        session_name: str,
+        local_path: Path,
+        remote_path: str,
+        *,
+        on_line: Callable[[str], None] | None,
+        cancel_event: threading.Event | None,
+    ) -> None:
+        cfg = self._config.colab
+        file_size = local_path.stat().st_size
+        if file_size <= self._chunk_size_bytes:
+            self._run_checked(
+                [colab_exe, "upload", "-s", session_name, str(local_path), remote_path],
+                label=f"upload {local_path.name}",
+                on_line=on_line,
+                cancel_event=cancel_event,
+                retries=cfg.upload_retries,
+                retry_wait_sec=cfg.upload_retry_wait_sec,
+                heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+            )
+            return
+
+        total_chunks = math.ceil(file_size / self._chunk_size_bytes)
+        if on_line:
+            mb = file_size / (1024 * 1024)
+            on_line(
+                f"[upload] Splitting {local_path.name} ({mb:.1f} MB) into {total_chunks} chunks..."
+            )
+        with tempfile.TemporaryDirectory(prefix="pustaka_up_") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            with local_path.open("rb") as src_fh:
+                for idx in range(total_chunks):
+                    chunk_bytes = src_fh.read(self._chunk_size_bytes)
+                    part_local = tmp_root / f"part_{idx:04d}"
+                    part_local.write_bytes(chunk_bytes)
+                    part_remote = f"/content/.pustaka_up_{idx:04d}.part"
+                    self._run_checked(
+                        [colab_exe, "upload", "-s", session_name, str(part_local), part_remote],
+                        label=f"upload chunk {idx + 1}/{total_chunks}",
+                        on_line=on_line,
+                        cancel_event=cancel_event,
+                        retries=cfg.upload_retries,
+                        retry_wait_sec=cfg.upload_retry_wait_sec,
+                        heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+                    )
+                    part_local.unlink(missing_ok=True)
+                    if on_line:
+                        pct = round(((idx + 1) / total_chunks) * 100)
+                        on_line(f"[upload] Chunk {idx + 1}/{total_chunks} ({pct}%)")
+
+        reassemble_code = (
+            "from pathlib import Path\n"
+            f"out = Path({remote_path!r})\n"
+            f"with out.open('wb') as dst:\n"
+            f"    for idx in range({total_chunks}):\n"
+            f"        part = Path(f'/content/.pustaka_up_{{idx:04d}}.part')\n"
+            f"        dst.write(part.read_bytes())\n"
+            f"        part.unlink(missing_ok=True)\n"
+            f"print(f'[upload] Reassembled {{out.name}} ({{out.stat().st_size}} bytes)', flush=True)\n"
+        )
+        self._run_checked(
+            [colab_exe, "exec", "-s", session_name, "--timeout", "120"],
+            label="reassemble upload",
+            input_text=reassemble_code,
+            on_line=on_line,
+            cancel_event=cancel_event,
+        )
+
+    def _download_file(
+        self,
+        colab_exe: str,
+        session_name: str,
+        remote_path: str,
+        output_path: Path,
+        *,
+        on_line: Callable[[str], None] | None,
+        cancel_event: threading.Event | None,
+    ) -> None:
+        cfg = self._config.colab
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        split_code = (
+            "from pathlib import Path\n"
+            f"src = Path({remote_path!r})\n"
+            f"chunk_size = {self._chunk_size_bytes}\n"
+            "size = src.stat().st_size\n"
+            "if size <= chunk_size:\n"
+            "    print('PUSTAKA_DL_CHUNKS 0', flush=True)\n"
+            "else:\n"
+            "    idx = 0\n"
+            "    with src.open('rb') as fh:\n"
+            "        while True:\n"
+            "            buf = fh.read(chunk_size)\n"
+            "            if not buf:\n"
+            "                break\n"
+            "            Path(f'/content/.pustaka_dl_{idx:04d}.part').write_bytes(buf)\n"
+            "            idx += 1\n"
+            "    print(f'PUSTAKA_DL_CHUNKS {idx}', flush=True)\n"
+        )
+        dl_chunks = 0
+
+        def _capture_chunks(line: str) -> None:
+            nonlocal dl_chunks
+            if m := _DL_CHUNKS_RE.match(line.strip()):
+                dl_chunks = int(m.group(1))
+            elif on_line:
+                on_line(line)
+
+        self._run_checked(
+            [colab_exe, "exec", "-s", session_name, "--timeout", "120"],
+            label="prepare download",
+            input_text=split_code,
+            on_line=_capture_chunks,
+            cancel_event=cancel_event,
+        )
+
+        if dl_chunks <= 0:
+            self._run_checked(
+                [colab_exe, "download", "-s", session_name, remote_path, str(output_path)],
+                label="download result",
+                on_line=on_line,
+                cancel_event=cancel_event,
+                retries=cfg.upload_retries,
+                retry_wait_sec=cfg.upload_retry_wait_sec,
+                heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+            )
+            return
+
+        if on_line:
+            on_line(f"[download] Downloading colorized comic in {dl_chunks} chunks...")
+        with tempfile.TemporaryDirectory(prefix="pustaka_dl_") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            with output_path.open("wb") as dst_fh:
+                for idx in range(dl_chunks):
+                    part_remote = f"/content/.pustaka_dl_{idx:04d}.part"
+                    part_local = tmp_root / f"part_{idx:04d}"
+                    self._run_checked(
+                        [colab_exe, "download", "-s", session_name, part_remote, str(part_local)],
+                        label=f"download chunk {idx + 1}/{dl_chunks}",
+                        on_line=on_line,
+                        cancel_event=cancel_event,
+                        retries=cfg.upload_retries,
+                        retry_wait_sec=cfg.upload_retry_wait_sec,
+                        heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+                    )
+                    dst_fh.write(part_local.read_bytes())
+                    part_local.unlink(missing_ok=True)
+                    if on_line:
+                        pct = round(((idx + 1) / dl_chunks) * 100)
+                        on_line(f"[download] Chunk {idx + 1}/{dl_chunks} ({pct}%)")
+
     def colorize_comic(
         self,
         *,
@@ -397,26 +557,24 @@ class ColabComicRunner:
             on_log(format_usage_log_line(f"Runtime active ({gpu_used})", active_usage))
 
         try:
-            # 2. Upload worker script & comic archive
+            # 2. Upload worker script & comic archive (chunked if > 3 MiB)
             if on_status:
                 on_status("uploading", f"Uploading {input_path.name} to Colab {gpu_used}...", 8.0)
-            self._run_checked(
-                [colab_exe, "upload", "-s", session_name, str(worker_script), remote_script],
-                label="upload worker script",
+            self._upload_file(
+                colab_exe,
+                session_name,
+                worker_script,
+                remote_script,
                 on_line=_handle_line,
                 cancel_event=cancel_event,
-                retries=cfg.upload_retries,
-                retry_wait_sec=cfg.upload_retry_wait_sec,
-                heartbeat_interval_sec=cfg.heartbeat_interval_sec,
             )
-            self._run_checked(
-                [colab_exe, "upload", "-s", session_name, str(input_path), remote_input],
-                label=f"upload {input_path.name}",
+            self._upload_file(
+                colab_exe,
+                session_name,
+                input_path,
+                remote_input,
                 on_line=_handle_line,
                 cancel_event=cancel_event,
-                retries=cfg.upload_retries,
-                retry_wait_sec=cfg.upload_retry_wait_sec,
-                heartbeat_interval_sec=cfg.heartbeat_interval_sec,
             )
 
             # 3. Execute colorization on Colab GPU
@@ -447,18 +605,16 @@ class ColabComicRunner:
                 heartbeat_interval_sec=cfg.heartbeat_interval_sec,
             )
 
-            # 4. Download colorized CBZ
+            # 4. Download colorized CBZ (chunked if > 3 MiB)
             if on_status:
                 on_status("downloading", "Downloading colorized comic from Colab...", 94.0)
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            self._run_checked(
-                [colab_exe, "download", "-s", session_name, remote_output, str(output_path)],
-                label="download result",
+            self._download_file(
+                colab_exe,
+                session_name,
+                remote_output,
+                output_path,
                 on_line=_handle_line,
                 cancel_event=cancel_event,
-                retries=cfg.upload_retries,
-                retry_wait_sec=cfg.upload_retry_wait_sec,
-                heartbeat_interval_sec=cfg.heartbeat_interval_sec,
             )
         finally:
             try:
