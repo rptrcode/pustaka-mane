@@ -278,12 +278,123 @@ def build_outer_margin_mask(orig_gray):
     return np.asarray(margin_full, dtype=np.float32) / 255.0
 
 
-def composite_painted_with_ink(orig_gray, painted_im, *, keep_margins: bool = True):
-    """Composite painted RGB output with razor-sharp original ink lines & clean outer margins.
+def build_speech_bubble_mask(orig_gray):
+    """Detect closed white speech-bubble interiors enclosing small dark text glyphs.
+
+    Returns a float32 mask (H, W) in [0, 1] where 1.0 marks speech-bubble regions
+    (both the white bubble background and the enclosed black lettering) so original
+    crisp dialogue is preserved verbatim without diffusion text artifacts.
+    """
+    from collections import deque
+
+    import numpy as np
+    from PIL import Image
+
+    w, h = orig_gray.size
+    work_w = min(w, 512)
+    work_h = max(1, int(round(h * (work_w / max(1, w)))))
+    small = orig_gray.resize((work_w, work_h), Image.Resampling.BILINEAR)
+    arr = np.asarray(small, dtype=np.uint8)
+
+    is_white = arr >= 220
+    is_dark = arr < 145
+
+    # 1. Label connected components of white pixels
+    w_labels = np.zeros((work_h, work_w), dtype=np.int32)
+    w_touches_border: set[int] = set()
+    w_areas: dict[int, int] = {}
+    cur_label = 0
+    for y in range(work_h):
+        for x in range(work_w):
+            if is_white[y, x] and w_labels[y, x] == 0:
+                cur_label += 1
+                q: deque[tuple[int, int]] = deque([(y, x)])
+                w_labels[y, x] = cur_label
+                area = 0
+                touches = False
+                while q:
+                    cy, cx = q.popleft()
+                    area += 1
+                    if cy == 0 or cy == work_h - 1 or cx == 0 or cx == work_w - 1:
+                        touches = True
+                    for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                        if 0 <= ny < work_h and 0 <= nx < work_w and is_white[ny, nx] and w_labels[ny, nx] == 0:
+                            w_labels[ny, nx] = cur_label
+                            q.append((ny, nx))
+                w_areas[cur_label] = area
+                if touches:
+                    w_touches_border.add(cur_label)
+
+    # 2. Label small dark components (candidate text glyphs) and check if enclosed by one white label
+    d_visited = np.zeros((work_h, work_w), dtype=bool)
+    glyph_counts: dict[int, int] = {}
+    glyph_pixels_by_white: dict[int, list[tuple[int, int]]] = {}
+    for y in range(work_h):
+        for x in range(work_w):
+            if is_dark[y, x] and not d_visited[y, x]:
+                q = deque([(y, x)])
+                d_visited[y, x] = True
+                pixels: list[tuple[int, int]] = []
+                adj_white: set[int] = set()
+                min_y = max_y = y
+                min_x = max_x = x
+                while q:
+                    cy, cx = q.popleft()
+                    pixels.append((cy, cx))
+                    if cy < min_y:
+                        min_y = cy
+                    if cy > max_y:
+                        max_y = cy
+                    if cx < min_x:
+                        min_x = cx
+                    if cx > max_x:
+                        max_x = cx
+                    for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                        if 0 <= ny < work_h and 0 <= nx < work_w:
+                            if is_dark[ny, nx] and not d_visited[ny, nx]:
+                                d_visited[ny, nx] = True
+                                q.append((ny, nx))
+                            elif w_labels[ny, nx] > 0:
+                                adj_white.add(int(w_labels[ny, nx]))
+                area = len(pixels)
+                bw = max_x - min_x + 1
+                bh = max_y - min_y + 1
+                # Text glyph heuristic: small dark stroke enclosed by a single interior white component
+                if 3 <= area <= 350 and bw <= 42 and bh <= 42 and len(adj_white) == 1:
+                    wl = next(iter(adj_white))
+                    if wl not in w_touches_border and 250 <= w_areas.get(wl, 0) <= (work_w * work_h * 0.25):
+                        glyph_counts[wl] = glyph_counts.get(wl, 0) + 1
+                        glyph_pixels_by_white.setdefault(wl, []).extend(pixels)
+
+    # 3. Any interior white region containing >= 4 enclosed text glyphs is a speech bubble
+    bubble_small = np.zeros((work_h, work_w), dtype=np.uint8)
+    for wl, count in glyph_counts.items():
+        if count >= 4:
+            bubble_small[w_labels == wl] = 255
+            for py, px in glyph_pixels_by_white.get(wl, ()):
+                bubble_small[py, px] = 255
+                # Include 1px anti-aliased fringe around letters
+                for ny, nx in ((py - 1, px), (py + 1, px), (py, px - 1), (py, px + 1)):
+                    if 0 <= ny < work_h and 0 <= nx < work_w:
+                        bubble_small[ny, nx] = 255
+
+    bubble_full = Image.fromarray(bubble_small, mode="L").resize((w, h), Image.Resampling.BILINEAR)
+    return np.asarray(bubble_full, dtype=np.float32) / 255.0
+
+
+def composite_painted_with_ink(
+    orig_gray,
+    painted_im,
+    *,
+    keep_margins: bool = True,
+    keep_bubbles: bool = True,
+):
+    """Composite painted RGB output with razor-sharp ink lines, speech bubbles & clean outer margins.
 
     Unlike pure YCbCr chroma-only compositing (which clips color to white on white manga fills),
     this preserves the painted luminance inside panels so skin, clothes, vehicles, and skies
-    take full watercolor/gouache color while keeping black ink lines and dialogue razor sharp.
+    take full watercolor/gouache color while keeping black ink lines and speech-bubble dialogue
+    razor sharp.
     """
     import numpy as np
     from PIL import Image
@@ -297,9 +408,12 @@ def composite_painted_with_ink(orig_gray, painted_im, *, keep_margins: bool = Tr
 
     # Preserve crisp black ink lines & lettering by multiplying/darkening where orig_y is dark
     ink_factor = np.clip((orig_y - 25.0) / 115.0, 0.0, 1.0)[..., None]
-    # In dark ink pixels (orig_y < 140), pull painted luminance down smoothly toward orig_y
     orig_rgb = np.repeat(orig_y[..., None], 3, axis=-1)
     blended = painted * ink_factor + np.minimum(painted, orig_rgb) * (1.0 - ink_factor)
+
+    if keep_bubbles:
+        bubble_w = build_speech_bubble_mask(orig_gray)[..., None]
+        blended = blended * (1.0 - bubble_w) + orig_rgb * bubble_w
 
     if keep_margins:
         margin_w = build_outer_margin_mask(orig_gray)[..., None]
@@ -329,6 +443,8 @@ def load_style_pipeline(device: str, style_ref_im, *, ip_scale: float):
     )
     pipe.scheduler = DPMSolverMultistepScheduler.from_config(
         pipe.scheduler.config,
+        algorithm_type="dpmsolver++",
+        final_sigmas_type="sigma_min",
         use_karras_sigmas=True,
     )
 
@@ -346,7 +462,9 @@ def load_style_pipeline(device: str, style_ref_im, *, ip_scale: float):
     pipe.to(device)
     if device == "cuda":
         try:
-            pipe.enable_attention_slicing()
+            # Never call enable_attention_slicing() after load_ip_adapter():
+            # it overwrites IPAdapterAttnProcessor and breaks tuple encoder_hidden_states.
+            pipe.enable_vae_slicing()
         except Exception:
             pass
     pipe.set_progress_bar_config(disable=True)
@@ -412,10 +530,10 @@ def main() -> int:
         help="Colorization engine: 'style' (ControlNet+IP-Adapter) or 'fast' (MangaColorizationV2)",
     )
     parser.add_argument("--style-ref", default="", help="Optional explicit style reference image path")
-    parser.add_argument("--ip-scale", type=float, default=0.65, help="IP-Adapter style strength (default: 0.65)")
-    parser.add_argument("--control-scale", type=float, default=0.92, help="ControlNet lineart lock (default: 0.92)")
+    parser.add_argument("--ip-scale", type=float, default=0.50, help="IP-Adapter style strength (default: 0.50)")
+    parser.add_argument("--control-scale", type=float, default=1.0, help="ControlNet lineart lock (default: 1.0)")
     parser.add_argument("--steps", type=int, default=22, help="Diffusion steps per page in style mode (default: 22)")
-    parser.add_argument("--guidance", type=float, default=6.5, help="CFG guidance scale (default: 6.5)")
+    parser.add_argument("--guidance", type=float, default=5.5, help="CFG guidance scale (default: 5.5)")
     parser.add_argument("--style-width", type=int, default=768, help="Max inference width for style mode (default: 768)")
     parser.add_argument("--prompt", default=DEFAULT_STYLE_PROMPT, help="Prompt for style-matched diffusion")
     parser.add_argument(

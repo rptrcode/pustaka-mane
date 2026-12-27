@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import subprocess
 import tempfile
@@ -25,12 +26,33 @@ _RATE_RE = re.compile(r"Usage rate:\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*hr", re.IGNORE
 _ACTIVE_RE = re.compile(r"Active assignments:\s*(\d+)", re.IGNORECASE)
 _DL_CHUNKS_RE = re.compile(r"^PUSTAKA_DL_CHUNKS\s+(\d+)$")
 _TOKEN_PARAM_RE = re.compile(r"(colab-runtime-proxy-token=)[^&\s'\"]+", re.IGNORECASE)
+_HF_TOKEN_RE = re.compile(r"\bhf_[A-Za-z0-9]{10,}\b")
+_HF_ENV_RE = re.compile(r"(HF_TOKEN=)[^\s'\"]+")
 
 DEFAULT_CHUNK_SIZE_BYTES = 0  # 0 = disabled by default (set colab.transfer_chunk_kb > 0 to enable chunking)
 
 
 def redact_colab_tokens(text: str) -> str:
-    return _TOKEN_PARAM_RE.sub(r"\1[REDACTED]", text)
+    text = _TOKEN_PARAM_RE.sub(r"\1[REDACTED]", text)
+    text = _HF_ENV_RE.sub(r"\1[REDACTED]", text)
+    return _HF_TOKEN_RE.sub("hf_[REDACTED]", text)
+
+
+def resolve_host_hf_token() -> str | None:
+    """Resolve HF_TOKEN from host env or ~/.cache/huggingface/token (never stored in config.yaml)."""
+    for env_name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+        val = (os.environ.get(env_name) or "").strip()
+        if val:
+            return val
+    cache_file = Path.home() / ".cache" / "huggingface" / "token"
+    try:
+        if cache_file.is_file():
+            val = cache_file.read_text(encoding="utf-8").strip()
+            if val:
+                return val
+    except OSError:
+        pass
+    return None
 
 
 def build_colorize_exec_code(
@@ -757,17 +779,21 @@ class ColabComicRunner:
                 exec_code = build_colorize_exec_code(
                     remote_script, remote_input, remote_output, colorize_mode=colorize_mode
                 )
+                exec_cmd = [
+                    colab_exe,
+                    "exec",
+                    "-s",
+                    session_name,
+                    "--timeout",
+                    "0",
+                    "--env",
+                    "PYTHONUNBUFFERED=1",
+                ]
+                hf_token = resolve_host_hf_token()
+                if hf_token:
+                    exec_cmd.extend(["--env", f"HF_TOKEN={hf_token}"])
                 self._run_checked(
-                    [
-                        colab_exe,
-                        "exec",
-                        "-s",
-                        session_name,
-                        "--timeout",
-                        "0",
-                        "--env",
-                        "PYTHONUNBUFFERED=1",
-                    ],
+                    exec_cmd,
                     label="colorize comic",
                     input_text=exec_code,
                     on_line=_handle_line,

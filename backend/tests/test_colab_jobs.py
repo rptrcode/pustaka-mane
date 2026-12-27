@@ -413,10 +413,12 @@ def test_colab_token_redaction_and_default_chunk_kb(tmp_path: Path) -> None:
     from backend.app.colab_runner import redact_colab_tokens
 
     assert ColabConfig().transfer_chunk_kb == 0
-    raw = "url: /api/contents/foo?authuser=0&colab-runtime-proxy-token=eyJhbGci.secret.sig (Caused by SSLError)"
+    raw = "url: /api/contents/foo?authuser=0&colab-runtime-proxy-token=eyJhbGci.secret.sig HF_TOKEN=hf_abc1234567890xyz"
     redacted = redact_colab_tokens(raw)
     assert "eyJhbGci" not in redacted
+    assert "hf_abc1234567890xyz" not in redacted
     assert "colab-runtime-proxy-token=[REDACTED]" in redacted
+    assert "HF_TOKEN=[REDACTED]" in redacted
 
     # Default (transfer_chunk_kb=0) uses direct upload/download with no prepare/reassemble exec calls
     exec_inputs: list[str] = []
