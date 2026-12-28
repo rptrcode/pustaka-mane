@@ -13,7 +13,12 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from ..auth import require_auth
 from ..comics import list_comic_pages, read_comic_page
 from ..db import utc_now_iso
-from ..extractors import SUPPORTED_EXTENSIONS, infer_comic_series
+from ..extractors import (
+    SUPPORTED_EXTENSIONS,
+    infer_comic_series,
+    prune_empty_upload_dirs,
+    resolve_collection_upload_dir,
+)
 from ..scanner import index_single_file, scan_library
 from ..schemas import (
     COLORIZE_MODES,
@@ -474,11 +479,12 @@ async def upload_book(
 
     safe_stem = SAFE_FILENAME_RE.sub("_", Path(original_name).stem).strip(" ._") or "document"
     upload_dir = request.app.state.config.upload_path
-    upload_dir.mkdir(parents=True, exist_ok=True)
+    target_dir = resolve_collection_upload_dir(upload_dir, filename=f"{safe_stem}{ext}")
+    target_dir.mkdir(parents=True, exist_ok=True)
 
-    target_path = upload_dir / f"{safe_stem}{ext}"
+    target_path = target_dir / f"{safe_stem}{ext}"
     if target_path.exists():
-        target_path = upload_dir / f"{safe_stem}-{uuid.uuid4().hex[:6]}{ext}"
+        target_path = target_dir / f"{safe_stem}-{uuid.uuid4().hex[:6]}{ext}"
 
     target_path.write_bytes(content)
 
@@ -504,6 +510,7 @@ def delete_book(book_id: str, request: Request) -> None:
         cover_path_raw = row["cover_path"]
         if source_type == "uploaded" and file_path.is_file():
             file_path.unlink()
+            prune_empty_upload_dirs(file_path, request.app.state.config.upload_path)
         if cover_path_raw:
             cover_path = Path(str(cover_path_raw))
             if cover_path.is_file():

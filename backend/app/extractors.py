@@ -457,10 +457,71 @@ _GENERIC_FOLDERS = {
     "comic",
     "manga",
     "books",
+    "colorized",
     "data",
     "downloads",
     "tmp",
 }
+_COMIC_EXTS = {".cbz", ".cbr", ".cb7"}
+_INVALID_DIR_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+
+
+def is_colorized_filename(name: str) -> bool:
+    """Return True if a filename carries a generated `[Colorized...]` tag."""
+    return bool(_COLORIZED_TAG_RE.search(Path(name).stem))
+
+
+def sanitize_collection_folder(name: str) -> str:
+    """Return a single-segment, filesystem-safe collection folder name."""
+    cleaned = _INVALID_DIR_CHARS_RE.sub(" ", name or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .-_")
+    if not cleaned or cleaned in {".", ".."}:
+        return ""
+    return cleaned[:100].strip(" .-_")
+
+
+def resolve_collection_upload_dir(
+    upload_root: Path,
+    *,
+    filename: str,
+    series_name: str = "",
+    is_generated: bool = False,
+) -> Path:
+    """Resolve the collection subdirectory inside `upload_root` for an uploaded or generated file.
+
+    - Comics (`.cbz`, `.cbr`, `.cb7`) go under `<upload_root>/<Collection>/` (or `Comics/` if standalone),
+      and generated colorized comics go under `<upload_root>/<Collection>/Colorized/`.
+    - Non-comic books go under `<upload_root>/<Collection>/` (or `Books/` if no series).
+    """
+    ext = Path(filename).suffix.lower()
+    is_comic = ext in _COMIC_EXTS
+    raw_collection = (series_name or "").strip()
+    if not raw_collection and is_comic:
+        raw_collection = infer_comic_series(Path(filename))[0]
+
+    folder = sanitize_collection_folder(raw_collection)
+    if not folder or folder.lower() in _GENERIC_FOLDERS:
+        folder = "Comics" if is_comic else "Books"
+
+    target_dir = upload_root / folder
+    if is_comic and (is_generated or is_colorized_filename(filename)):
+        target_dir = target_dir / "Colorized"
+    return target_dir
+
+
+def prune_empty_upload_dirs(file_path: Path, upload_root: Path) -> None:
+    """Remove empty collection subdirectories under `upload_root` without removing `upload_root`."""
+    try:
+        root_resolved = upload_root.resolve()
+        cur = file_path.resolve().parent
+    except OSError:
+        return
+    while cur != root_resolved and root_resolved in cur.parents:
+        try:
+            cur.rmdir()
+        except OSError:
+            break
+        cur = cur.parent
 
 
 _GENERIC_PREFIXES = {

@@ -63,6 +63,7 @@ export function ComicReader({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
+  const [selectedColorizeMode, setSelectedColorizeMode] = useState<ColorizeMode>("style");
   const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
     useFullscreen();
   const { chromeVisible, reveal, toggle, barHoverProps } = useAutoHideChrome({
@@ -507,28 +508,35 @@ export function ComicReader({
                   </div>
                 )}
                 <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", margin: "0 0 0.55rem" }}>
-                  Re-encode from the original B&amp;W source in any richness stage (no re-upload):
+                  Choose a style and submit to queue colorization (no re-upload):
                 </p>
-                <div className="segmented richness-segmented">
-                  {COLORIZE_MODE_OPTIONS.map((opt) => {
-                    const already = book.encoded_styles.some((v) => v.mode === opt.value);
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        className={`btn ${already ? "btn-encoded-done" : ""}`}
-                        style={{ padding: "0.28rem 0.45rem", fontSize: "0.78rem" }}
-                        title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
-                        onClick={() => {
-                          setShowControls(false);
-                          onColorizeBook(opt.value);
-                        }}
-                      >
-                        {already ? `✓ ${opt.shortLabel}` : opt.shortLabel}
-                      </button>
-                    );
-                  })}
-                </div>
+                <form
+                  className="colab-inline-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setShowControls(false);
+                    onColorizeBook(selectedColorizeMode);
+                  }}
+                >
+                  <select
+                    className="btn colab-select"
+                    aria-label="Colorization style"
+                    value={selectedColorizeMode}
+                    onChange={(e) => setSelectedColorizeMode(e.target.value as ColorizeMode)}
+                  >
+                    {COLORIZE_MODE_OPTIONS.map((opt) => {
+                      const already = book.encoded_styles.some((v) => v.mode === opt.value);
+                      return (
+                        <option key={opt.value} value={opt.value}>
+                          {already ? `✓ ${opt.label}` : opt.label} ({opt.speed})
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <button type="submit" className="btn btn-primary" style={{ width: "100%" }}>
+                    Queue Colorize
+                  </button>
+                </form>
               </div>
             )}
           </aside>

@@ -60,15 +60,43 @@ def resolve_host_hf_token() -> str | None:
     return None
 
 
+def _build_download_split_code(remote_path: str, chunk_size_bytes: int) -> str:
+    """Build remote Python code that splits `remote_path` into chunks and emits `PUSTAKA_DL_CHUNKS <N>`."""
+    return (
+        "from pathlib import Path as _PustakaPath\n"
+        f"_src = _PustakaPath({remote_path!r})\n"
+        f"_chunk_size = {int(chunk_size_bytes)}\n"
+        "_size = _src.stat().st_size\n"
+        "if _size <= _chunk_size:\n"
+        "    print('PUSTAKA_DL_CHUNKS 0', flush=True)\n"
+        "else:\n"
+        "    _idx = 0\n"
+        "    with _src.open('rb') as _fh:\n"
+        "        while True:\n"
+        "            _buf = _fh.read(_chunk_size)\n"
+        "            if not _buf:\n"
+        "                break\n"
+        "            _PustakaPath(f'/content/.pustaka_dl_{_idx:04d}.part').write_bytes(_buf)\n"
+        "            _idx += 1\n"
+        "    print(f'PUSTAKA_DL_CHUNKS {_idx}', flush=True)\n"
+    )
+
+
 def build_colorize_exec_code(
     remote_script: str,
     remote_input: str,
     remote_output: str,
     colorize_mode: str = "style",
+    download_chunk_size_bytes: int = 0,
 ) -> str:
-    """Build IPython-safe remote runner code that streams child stdout/stderr over IOPub."""
+    """Build IPython-safe remote runner code that streams child stdout/stderr over IOPub.
+
+    When `download_chunk_size_bytes > 0`, splits `remote_output` into download chunks
+    in the same Jupyter exec session right after colorization finishes so Step 4 can
+    download directly over HTTP without reopening a second WebSocket session.
+    """
     mode = normalize_colorize_mode(colorize_mode)
-    return (
+    code = (
         "import os, subprocess, sys\n"
         "env = os.environ.copy()\n"
         "env['PYTHONUNBUFFERED'] = '1'\n"
@@ -84,6 +112,9 @@ def build_colorize_exec_code(
         "if rc != 0:\n"
         "    raise SystemExit(rc)\n"
     )
+    if download_chunk_size_bytes > 0:
+        code += _build_download_split_code(remote_output, download_chunk_size_bytes)
+    return code
 
 
 class _ColabDebugLogger:
@@ -649,14 +680,24 @@ class ColabComicRunner:
                         on_line(f"[upload] Chunk {idx + 1}/{total_chunks} ({pct}%)")
 
         reassemble_code = (
+            "import os\n"
             "from pathlib import Path\n"
             f"out = Path({remote_path!r})\n"
-            f"with out.open('wb') as dst:\n"
-            f"    for idx in range({total_chunks}):\n"
-            f"        part = Path(f'/content/.pustaka_up_{{idx:04d}}.part')\n"
-            f"        dst.write(part.read_bytes())\n"
-            f"        part.unlink(missing_ok=True)\n"
-            f"print(f'[upload] Reassembled {{out.name}} ({{out.stat().st_size}} bytes)', flush=True)\n"
+            f"parts = [Path(f'/content/.pustaka_up_{{idx:04d}}.part') for idx in range({total_chunks})]\n"
+            "if not all(p.exists() for p in parts):\n"
+            "    if out.is_file() and out.stat().st_size > 0:\n"
+            "        print(f'[upload] Reassembled {out.name} ({out.stat().st_size} bytes)', flush=True)\n"
+            "    else:\n"
+            "        raise FileNotFoundError('Missing upload chunks during reassembly')\n"
+            "else:\n"
+            "    tmp = out.with_name(out.name + '.tmp')\n"
+            "    with tmp.open('wb') as dst:\n"
+            "        for part in parts:\n"
+            "            dst.write(part.read_bytes())\n"
+            "    os.replace(tmp, out)\n"
+            "    for part in parts:\n"
+            "        part.unlink(missing_ok=True)\n"
+            "    print(f'[upload] Reassembled {out.name} ({out.stat().st_size} bytes)', flush=True)\n"
         )
         self._run_checked(
             [colab_exe, "exec", "-s", session_name, "--timeout", "120"],
@@ -664,6 +705,9 @@ class ColabComicRunner:
             input_text=reassemble_code,
             on_line=on_line,
             cancel_event=cancel_event,
+            retries=cfg.upload_retries,
+            retry_wait_sec=cfg.upload_retry_wait_sec,
+            heartbeat_interval_sec=cfg.heartbeat_interval_sec,
             debug_logger=debug_logger,
         )
 
@@ -677,6 +721,7 @@ class ColabComicRunner:
         on_line: Callable[[str], None] | None,
         cancel_event: threading.Event | None,
         debug_logger: _ColabDebugLogger | None = None,
+        pre_split_chunks: int | None = None,
     ) -> None:
         cfg = self._config.colab
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -694,41 +739,43 @@ class ColabComicRunner:
             )
             return
 
-        split_code = (
-            "from pathlib import Path\n"
-            f"src = Path({remote_path!r})\n"
-            f"chunk_size = {self._chunk_size_bytes}\n"
-            "size = src.stat().st_size\n"
-            "if size <= chunk_size:\n"
-            "    print('PUSTAKA_DL_CHUNKS 0', flush=True)\n"
-            "else:\n"
-            "    idx = 0\n"
-            "    with src.open('rb') as fh:\n"
-            "        while True:\n"
-            "            buf = fh.read(chunk_size)\n"
-            "            if not buf:\n"
-            "                break\n"
-            "            Path(f'/content/.pustaka_dl_{idx:04d}.part').write_bytes(buf)\n"
-            "            idx += 1\n"
-            "    print(f'PUSTAKA_DL_CHUNKS {idx}', flush=True)\n"
-        )
-        dl_chunks = 0
+        if pre_split_chunks is not None:
+            dl_chunks = pre_split_chunks
+        else:
+            split_code = _build_download_split_code(remote_path, self._chunk_size_bytes)
+            dl_chunks = 0
 
-        def _capture_chunks(line: str) -> None:
-            nonlocal dl_chunks
-            if m := _DL_CHUNKS_RE.match(line.strip()):
-                dl_chunks = int(m.group(1))
-            elif on_line:
-                on_line(line)
+            def _capture_chunks(line: str) -> None:
+                nonlocal dl_chunks
+                if m := _DL_CHUNKS_RE.match(line.strip()):
+                    dl_chunks = int(m.group(1))
+                elif on_line:
+                    on_line(line)
 
-        self._run_checked(
-            [colab_exe, "exec", "-s", session_name, "--timeout", "120"],
-            label="prepare download",
-            input_text=split_code,
-            on_line=_capture_chunks,
-            cancel_event=cancel_event,
-            debug_logger=debug_logger,
-        )
+            try:
+                self._run_checked(
+                    [colab_exe, "exec", "-s", session_name, "--timeout", "120"],
+                    label="prepare download",
+                    input_text=split_code,
+                    on_line=_capture_chunks,
+                    cancel_event=cancel_event,
+                    retries=cfg.upload_retries,
+                    retry_wait_sec=cfg.upload_retry_wait_sec,
+                    heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+                    debug_logger=debug_logger,
+                )
+            except ColabRunnerError as exc:
+                # If the Jupyter WebSocket dropped after colorization, fall back to direct HTTP
+                # download via Colab's Contents API so the finished comic is not discarded.
+                dl_chunks = 0
+                warn_msg = (
+                    f"[download] Chunk preparation via exec failed ({exc}); "
+                    "falling back to direct HTTP download..."
+                )
+                if debug_logger is not None:
+                    debug_logger.write(warn_msg)
+                if on_line:
+                    on_line(warn_msg)
 
         if dl_chunks <= 0:
             self._run_checked(
@@ -811,6 +858,7 @@ class ColabComicRunner:
         remote_script = "/content/colorize_comic.py"
 
         stats = {"processed": 0, "total": 0, "skipped": 0}
+        dl_state: dict[str, int | None] = {"chunks": None}
         debug_logger: _ColabDebugLogger | None = None
         if cfg.debug_logs:
             debug_logger = _ColabDebugLogger(self._config.colab_debug_log_path / f"{session_name}.log")
@@ -821,6 +869,9 @@ class ColabComicRunner:
                 on_log(f"[debug] Full Colab log: {debug_logger.path}")
 
         def _handle_line(line: str) -> None:
+            if m := _DL_CHUNKS_RE.match(line.strip()):
+                dl_state["chunks"] = int(m.group(1))
+                return
             if on_log:
                 on_log(line)
             if m := _STAGE_RE.match(line):
@@ -938,11 +989,16 @@ class ColabComicRunner:
                         debug_logger=debug_logger,
                     )
 
-                    # 3. Execute colorization on Colab GPU
+                    # 3. Execute colorization on Colab GPU (and pre-split output chunks in the same exec
+                    #    session when chunked transfers are enabled, avoiding a second WebSocket connect)
                     if on_status:
                         on_status("running", f"Starting colorization on Colab {gpu_used}...", 12.0)
                     exec_code = build_colorize_exec_code(
-                        remote_script, remote_input, remote_output, colorize_mode=colorize_mode
+                        remote_script,
+                        remote_input,
+                        remote_output,
+                        colorize_mode=colorize_mode,
+                        download_chunk_size_bytes=self._chunk_size_bytes,
                     )
                     exec_cmd = [
                         colab_exe,
@@ -978,6 +1034,7 @@ class ColabComicRunner:
                         on_line=_handle_line,
                         cancel_event=cancel_event,
                         debug_logger=debug_logger,
+                        pre_split_chunks=dl_state["chunks"],
                     )
                 finally:
                     if session_attempted:

@@ -3,10 +3,10 @@ import { api } from "./api";
 import { buildUploadCheckItems, getColorizeModeMeta } from "./colorizeModes";
 import { t } from "./i18n";
 import { BookTrackerView } from "./components/BookTrackerView";
+import { ColabView } from "./components/ColabView";
 import { ComicReader } from "./components/ComicReader";
 import { ComicsView } from "./components/ComicsView";
 import { FoliateReader } from "./components/FoliateReader";
-import { JobsDrawer } from "./components/JobsDrawer";
 import { LibraryView } from "./components/LibraryView";
 import { LoginView } from "./components/LoginView";
 import { MarkdownReader } from "./components/MarkdownReader";
@@ -26,7 +26,7 @@ import type {
   UploadQueueStatus,
 } from "./types";
 
-type ViewState = "library" | "comics" | "tracker" | "reader" | "settings";
+type ViewState = "library" | "comics" | "colab" | "tracker" | "reader" | "settings";
 
 const FOLIATE_FORMATS = new Set(["epub", "mobi", "azw3", "fb2"]);
 const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
@@ -92,7 +92,6 @@ export function App() {
   const [jobs, setJobs] = useState<ColabJobSummary[]>([]);
   const [activeJobCount, setActiveJobCount] = useState(0);
   const [unreadJobCount, setUnreadJobCount] = useState(0);
-  const [showJobsDrawer, setShowJobsDrawer] = useState(false);
   const [colabGpuMode, setColabGpuMode] = useState<ColabGpuMode>("l4_only");
   const [colorizeMode, setColorizeMode] = useState<ColorizeMode>("style");
   const [skipExistingUploads, setSkipExistingUploads] = useState(true);
@@ -310,13 +309,13 @@ export function App() {
   // Adaptive polling for active Colab GPU jobs
   useEffect(() => {
     if (!auth?.authenticated) return;
-    if (activeJobCount === 0 && !showJobsDrawer) return;
+    if (activeJobCount === 0 && view !== "colab") return;
     const intervalMs = activeJobCount > 0 ? 3000 : 12000;
     const id = window.setInterval(() => {
       void loadJobs();
     }, intervalMs);
     return () => window.clearInterval(id);
-  }, [activeJobCount, auth?.authenticated, loadJobs, showJobsDrawer]);
+  }, [activeJobCount, auth?.authenticated, loadJobs, view]);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -626,37 +625,49 @@ export function App() {
     }
   }
 
-  async function handleUploadForColab(files: FileList | File[]) {
+  async function handleUploadForColab(
+    files: FileList | File[],
+    opts?: { gpuMode?: ColabGpuMode; colorizeMode?: ColorizeMode; skipExisting?: boolean },
+  ) {
     setError(null);
     setNotice(null);
     const fileArr = Array.from(files);
     if (!fileArr.length) return;
 
+    const effGpu = opts?.gpuMode ?? colabGpuMode;
+    const effColorize = opts?.colorizeMode ?? colorizeMode;
+    const effSkip = opts?.skipExisting ?? skipExistingUploads;
+
     for (const file of fileArr) {
       colabUploadQueueRef.current.push({
         file,
-        gpuMode: colabGpuMode,
-        colorizeMode,
-        skipExisting: skipExistingUploads,
+        gpuMode: effGpu,
+        colorizeMode: effColorize,
+        skipExisting: effSkip,
       });
     }
-    setShowJobsDrawer(true);
+    setView("colab");
     void drainColabUploadQueue();
   }
 
-  async function handleColorizeBook(book: BookSummary, modeOverride?: ColorizeMode) {
+  async function handleColorizeBook(
+    book: BookSummary,
+    modeOverride?: ColorizeMode,
+    gpuOverride?: ColabGpuMode,
+  ) {
     setError(null);
     const effMode = modeOverride ?? colorizeMode;
+    const effGpu = gpuOverride ?? colabGpuMode;
     try {
       await api.startColabBookJob(book.id, {
-        ...gpuModeToOpts(colabGpuMode),
+        ...gpuModeToOpts(effGpu),
         colorize_mode: effMode,
       });
       showToast(
-        `Queued "${book.title}" for Colab ${gpuModeLabel(colabGpuMode)} [${getColorizeModeMeta(effMode).label}].`,
+        `Queued "${book.title}" for Colab ${gpuModeLabel(effGpu)} [${getColorizeModeMeta(effMode).label}].`,
         "info",
       );
-      setShowJobsDrawer(true);
+      setView("colab");
       await loadJobs();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to start Colab job";
@@ -665,14 +676,19 @@ export function App() {
     }
   }
 
-  async function handleReencodeJob(jobId: string, nextMode: ColorizeMode) {
+  async function handleReencodeJob(
+    jobId: string,
+    nextMode: ColorizeMode,
+    gpuOverride?: ColabGpuMode,
+  ) {
+    const effGpu = gpuOverride ?? colabGpuMode;
     try {
       await api.reencodeJob(jobId, {
-        ...gpuModeToOpts(colabGpuMode),
+        ...gpuModeToOpts(effGpu),
         colorize_mode: nextMode,
       });
       showToast(
-        `Queued re-encode on Colab ${gpuModeLabel(colabGpuMode)} [${getColorizeModeMeta(nextMode).label}].`,
+        `Queued re-encode on Colab ${gpuModeLabel(effGpu)} [${getColorizeModeMeta(nextMode).label}].`,
         "info",
       );
       await loadJobs();
@@ -701,7 +717,7 @@ export function App() {
             ".",
           "info",
         );
-        setShowJobsDrawer(true);
+        setView("colab");
         await Promise.all([
           loadComics(comicSearchQuery, comicStatusFilter, comicFormatFilter),
           loadJobs(),
@@ -718,10 +734,18 @@ export function App() {
     }
   }
 
-  async function handleRetryJob(jobId: string, mode: ColabGpuMode) {
+  async function handleRetryJob(
+    jobId: string,
+    mode: ColabGpuMode,
+    nextColorizeMode?: ColorizeMode,
+  ) {
+    const effMode = nextColorizeMode ?? colorizeMode;
     try {
-      await api.retryJob(jobId, { ...gpuModeToOpts(mode), colorize_mode: colorizeMode });
-      showToast(`Retrying job on Colab ${gpuModeLabel(mode)}.`, "info");
+      await api.retryJob(jobId, { ...gpuModeToOpts(mode), colorize_mode: effMode });
+      showToast(
+        `Retrying job on Colab ${gpuModeLabel(mode)} [${getColorizeModeMeta(effMode).shortLabel}].`,
+        "info",
+      );
       await loadJobs();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to retry job", "error");
@@ -746,8 +770,8 @@ export function App() {
     }
   }
 
-  async function handleOpenJobsDrawer() {
-    setShowJobsDrawer(true);
+  async function handleOpenColabPage() {
+    setView("colab");
     await Promise.all([loadJobs(), loadColabUsage(false), loadUploadedFiles()]);
     if (unreadJobCount > 0) {
       await api.markJobsSeen().catch(() => {});
@@ -781,24 +805,6 @@ export function App() {
             </button>
 
             <div className="topbar-utils">
-              <button
-                type="button"
-                className={`btn btn-colab ${showJobsDrawer ? "btn-active" : ""}`}
-                onClick={() => void handleOpenJobsDrawer()}
-                title="Colab GPU processing jobs & notifications"
-                style={{ position: "relative" }}
-              >
-                <svg className="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-                </svg>
-                <span className="util-btn-label">
-                  {activeJobCount > 0 ? `${t(lang, "navColabJobs")} (${activeJobCount})` : t(lang, "navColabJobs")}
-                </span>
-                {unreadJobCount > 0 && <span className="notif-dot">{unreadJobCount}</span>}
-                {unreadJobCount === 0 && activeJobCount > 0 && (
-                  <span className="notif-dot notif-dot-mobile">{activeJobCount}</span>
-                )}
-              </button>
               {auth?.auth_enabled && (
                 <button type="button" className="btn" onClick={() => void handleLogout()}>
                   {t(lang, "navLogout")}
@@ -837,6 +843,20 @@ export function App() {
                 <rect x="3" y="13" width="8" height="8" rx="1" />
               </svg>
               <span>{t(lang, "navComics")}</span>
+            </button>
+            <button
+              type="button"
+              className={`nav-pill ${view === "colab" ? "btn-active" : ""}`}
+              onClick={() => void handleOpenColabPage()}
+              style={{ position: "relative" }}
+            >
+              <svg className="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+              </svg>
+              <span>
+                {activeJobCount > 0 ? `${t(lang, "navColabJobs")} (${activeJobCount})` : t(lang, "navColabJobs")}
+              </span>
+              {unreadJobCount > 0 && <span className="nav-badge">{unreadJobCount}</span>}
             </button>
             <button
               type="button"
@@ -918,11 +938,28 @@ export function App() {
           onOpenBook={(book) => void handleOpenBook(book)}
           onOpenBookById={handleOpenBookById}
           onUploadFiles={handleUploadFiles}
-          onUploadForColab={handleUploadForColab}
-          uploadQueue={uploadQueue}
           onColorizeBook={handleColorizeBook}
-          onConvertDirectory={handleConvertDirectory}
           colabAvailable={Boolean(health?.capabilities.colab_available)}
+          colorizeMode={colorizeMode}
+          skipExistingUploads={skipExistingUploads}
+          onOpenColab={() => void handleOpenColabPage()}
+          onScan={handleScan}
+          onDeleteBook={handleDeleteBook}
+        />
+      )}
+
+      {view === "colab" && (
+        <ColabView
+          jobs={jobs}
+          uploadedFiles={uploadedFiles}
+          uploadQueue={uploadQueue}
+          colabAvailable={Boolean(health?.capabilities.colab_available)}
+          usage={colabUsage}
+          loadingUsage={loadingColabUsage}
+          notice={notice}
+          error={error}
+          onRefreshUsage={() => loadColabUsage(true)}
+          onRefreshUploadedFiles={loadUploadedFiles}
           gpuMode={colabGpuMode}
           onGpuModeChange={setColabGpuMode}
           colorizeMode={colorizeMode}
@@ -931,8 +968,14 @@ export function App() {
           onSkipExistingUploadsChange={setSkipExistingUploads}
           directories={colabDirectories}
           onRefreshDirectories={loadColabDirectories}
-          onScan={handleScan}
+          onConvertDirectory={handleConvertDirectory}
+          onUploadForColab={handleUploadForColab}
+          onCancelJob={handleCancelJob}
+          onRetryJob={handleRetryJob}
+          onReencodeJob={handleReencodeJob}
+          onColorizeBook={handleColorizeBook}
           onDeleteBook={handleDeleteBook}
+          onOpenBookById={handleOpenBookById}
         />
       )}
 
@@ -1003,36 +1046,6 @@ export function App() {
           health={health}
           onChange={handleSettingsChange}
           onBack={() => setView("library")}
-        />
-      )}
-
-      {showJobsDrawer && (
-        <JobsDrawer
-          jobs={jobs}
-          uploadedFiles={uploadedFiles}
-          uploadQueue={uploadQueue}
-          colabAvailable={Boolean(health?.capabilities.colab_available)}
-          usage={colabUsage}
-          loadingUsage={loadingColabUsage}
-          onRefreshUsage={() => loadColabUsage(true)}
-          onRefreshUploadedFiles={loadUploadedFiles}
-          gpuMode={colabGpuMode}
-          onGpuModeChange={setColabGpuMode}
-          colorizeMode={colorizeMode}
-          onColorizeModeChange={setColorizeMode}
-          skipExistingUploads={skipExistingUploads}
-          onSkipExistingUploadsChange={setSkipExistingUploads}
-          directories={colabDirectories}
-          onRefreshDirectories={loadColabDirectories}
-          onConvertDirectory={handleConvertDirectory}
-          onClose={() => setShowJobsDrawer(false)}
-          onUploadForColab={handleUploadForColab}
-          onCancelJob={handleCancelJob}
-          onRetryJob={handleRetryJob}
-          onReencodeJob={handleReencodeJob}
-          onColorizeBook={handleColorizeBook}
-          onDeleteBook={handleDeleteBook}
-          onOpenBookById={handleOpenBookById}
         />
       )}
 

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 
 from ..auth import require_auth
 from ..config import detect_colab_binary
+from ..extractors import resolve_collection_upload_dir
 from ..scanner import index_single_file
 from ..schemas import (
     ColabBookJobRequest,
@@ -108,7 +109,7 @@ def list_colab_directories(request: Request) -> list[ColabDirectoryInfo]:
             if not p.is_file():
                 continue
             rel_parts = p.relative_to(root).parts
-            if any(part.startswith(".") for part in rel_parts):
+            if any(part.startswith(".") or part.lower() == "colorized" for part in rel_parts):
                 continue
             if p.suffix.lower() not in COLORIZABLE_COMIC_EXTS:
                 continue
@@ -281,11 +282,12 @@ async def upload_and_process_colab(
 
     safe_stem = SAFE_FILENAME_RE.sub("_", Path(original_name).stem).strip(" ._") or "comic"
     upload_dir = request.app.state.config.upload_path
-    upload_dir.mkdir(parents=True, exist_ok=True)
+    target_dir = resolve_collection_upload_dir(upload_dir, filename=f"{safe_stem}{ext}")
+    target_dir.mkdir(parents=True, exist_ok=True)
 
-    target_path = upload_dir / f"{safe_stem}{ext}"
+    target_path = target_dir / f"{safe_stem}{ext}"
     if target_path.exists():
-        target_path = upload_dir / f"{safe_stem}-{uuid.uuid4().hex[:6]}{ext}"
+        target_path = target_dir / f"{safe_stem}-{uuid.uuid4().hex[:6]}{ext}"
 
     target_path.write_bytes(content)
 

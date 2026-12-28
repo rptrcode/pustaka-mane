@@ -13,6 +13,7 @@ from pathlib import Path
 from .colab_runner import ColabCancelledError, ColabComicRunner
 from .config import AppConfig
 from .db import Database, utc_now_iso
+from .extractors import resolve_collection_upload_dir
 from .scanner import index_single_file
 from .schemas import (
     COLORIZE_MODE_LABELS,
@@ -503,11 +504,26 @@ class ColabJobManager:
             )
             mode_tag = COLORIZE_MODE_LABELS[eff_mode]
             safe_stem = SAFE_STEM_RE.sub("_", source_path.stem).strip(" ._") or "comic"
+            source_series = ""
+            if row["book_id"]:
+                with self._db.connect() as conn:
+                    src_book = conn.execute(
+                        "SELECT series_name FROM books WHERE id = ?",
+                        (str(row["book_id"]),),
+                    ).fetchone()
+                    if src_book and src_book["series_name"]:
+                        source_series = str(src_book["series_name"])
             upload_dir = self._config.upload_path
-            upload_dir.mkdir(parents=True, exist_ok=True)
-            out_path = upload_dir / f"{safe_stem} [Colorized - {mode_tag}].cbz"
+            out_dir = resolve_collection_upload_dir(
+                upload_dir,
+                filename=source_path.name,
+                series_name=source_series,
+                is_generated=True,
+            )
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_path = out_dir / f"{safe_stem} [Colorized - {mode_tag}].cbz"
             if out_path.exists():
-                out_path = upload_dir / f"{safe_stem} [Colorized - {mode_tag}]-{uuid.uuid4().hex[:6]}.cbz"
+                out_path = out_dir / f"{safe_stem} [Colorized - {mode_tag}]-{uuid.uuid4().hex[:6]}.cbz"
 
             result = self._runner.colorize_comic(
                 input_path=source_path,

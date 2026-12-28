@@ -4,11 +4,8 @@ import { t } from "../i18n";
 import type {
   AppSettings,
   BookSummary,
-  ColabDirectoryInfo,
-  ColabGpuMode,
   ColorizeMode,
   ReadingStatus,
-  UploadQueueStatus,
 } from "../types";
 
 interface ComicsViewProps {
@@ -29,33 +26,14 @@ interface ComicsViewProps {
   onOpenBook: (book: BookSummary) => void;
   onOpenBookById: (bookId: string) => Promise<void>;
   onUploadFiles: (files: FileList | File[]) => Promise<void>;
-  onUploadForColab: (files: FileList | File[]) => Promise<void>;
-  uploadQueue: UploadQueueStatus;
   onColorizeBook: (book: BookSummary, mode?: ColorizeMode) => Promise<void>;
-  onConvertDirectory: (opts: {
-    directory: string;
-    recursive: boolean;
-    colorize_mode: ColorizeMode;
-    skip_already_encoded: boolean;
-  }) => Promise<void>;
   colabAvailable: boolean;
-  gpuMode: ColabGpuMode;
-  onGpuModeChange: (mode: ColabGpuMode) => void;
   colorizeMode: ColorizeMode;
-  onColorizeModeChange: (mode: ColorizeMode) => void;
   skipExistingUploads: boolean;
-  onSkipExistingUploadsChange: (next: boolean) => void;
-  directories: ColabDirectoryInfo[];
-  onRefreshDirectories: () => Promise<void>;
+  onOpenColab: () => void;
   onScan: () => Promise<void>;
   onDeleteBook: (book: BookSummary) => Promise<void>;
 }
-
-const GPU_MODE_OPTIONS: { value: ColabGpuMode; label: string }[] = [
-  { value: "l4_only", label: "L4 only" },
-  { value: "l4_t4", label: "L4 → T4" },
-  { value: "t4_only", label: "T4 direct" },
-];
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -81,41 +59,23 @@ export function ComicsView({
   onOpenBook,
   onOpenBookById,
   onUploadFiles,
-  onUploadForColab,
-  uploadQueue,
   onColorizeBook,
-  onConvertDirectory,
   colabAvailable,
-  gpuMode,
-  onGpuModeChange,
   colorizeMode,
-  onColorizeModeChange,
   skipExistingUploads,
-  onSkipExistingUploadsChange,
-  directories,
-  onRefreshDirectories,
+  onOpenColab,
   onScan,
   onDeleteBook,
 }: ComicsViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const colabInputRef = useRef<HTMLInputElement | null>(null);
-  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [studioOpen, setStudioOpen] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 768 : true,
-  );
   const [reencodeOpenId, setReencodeOpenId] = useState<string | null>(null);
-  const [showDirPanel, setShowDirPanel] = useState(false);
-  const [dirPath, setDirPath] = useState("");
-  const [dirRecursive, setDirRecursive] = useState(true);
-  const [dirSkipEncoded, setDirSkipEncoded] = useState(true);
+  const [reencodeSelectedMode, setReencodeSelectedMode] = useState<ColorizeMode>(colorizeMode);
   const [colorFilter, setColorFilter] = useState<"all" | "unprocessed" | "colorized" | "originals">("all");
   const [groupMode, setGroupMode] = useState<"series" | "volumes">("series");
   const [selectedSeriesKey, setSelectedSeriesKey] = useState<string | null>(null);
   const lang = settings.ui_language ?? "kn";
-
-  const activeGpuLabel = GPU_MODE_OPTIONS.find((g) => g.value === gpuMode)?.label ?? "L4 only";
 
   const filteredComics = useMemo(
     () =>
@@ -228,12 +188,6 @@ export function ComicsView({
     }
   }
 
-  useEffect(() => {
-    if (!dirPath && directories.length > 0) {
-      setDirPath(directories[0].path);
-    }
-  }, [directories, dirPath]);
-
   const activeRichness = getColorizeModeMeta(colorizeMode);
 
   const statusOptions: { value: ReadingStatus | ""; label: string }[] = [
@@ -260,32 +214,10 @@ export function ComicsView({
     }
   }
 
-  function handleColabFiles(files: FileList | File[]) {
-    const comicFiles = Array.from(files).filter((f) => /\.(cbz|cbr|cb7)$/i.test(f.name));
-    if (!comicFiles.length) return;
-    void onUploadForColab(comicFiles);
-  }
-
   async function handleScan() {
     setBusy(true);
     try {
       await onScan();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleConvertDirSubmit() {
-    const cleaned = dirPath.trim();
-    if (!cleaned) return;
-    setBusy(true);
-    try {
-      await onConvertDirectory({
-        directory: cleaned,
-        recursive: dirRecursive,
-        colorize_mode: colorizeMode,
-        skip_already_encoded: dirSkipEncoded,
-      });
     } finally {
       setBusy(false);
     }
@@ -303,212 +235,6 @@ export function ComicsView({
     <main className="main-container">
       {notice && <div className="banner">{notice}</div>}
       {error && <div className="banner error">{error}</div>}
-      {uploadQueue.active && (
-        <div className="banner">
-          Queuing uploads ({uploadQueue.done}/{uploadQueue.total}):{" "}
-          <strong>{uploadQueue.currentName}</strong>
-          {uploadQueue.skipped > 0 ? ` · ${uploadQueue.skipped} skipped` : ""} — you can add more
-          files anytime.
-        </div>
-      )}
-
-      {colabAvailable && (
-        <section
-          className={`colab-studio-bar ${studioOpen ? "colab-studio-open" : "colab-studio-collapsed"}`}
-          aria-label="Colab comic colorization controls"
-        >
-          <div className="colab-studio-summary">
-            <div className="colab-studio-summary-text">
-              <strong>Colab Studio</strong>
-              <span className="colab-studio-pill">
-                {activeRichness.shortLabel} · {activeGpuLabel}
-              </span>
-            </div>
-            <div className="colab-studio-summary-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ padding: "0.3rem 0.65rem", fontSize: "0.8rem" }}
-                disabled={busy}
-                onClick={() => colabInputRef.current?.click()}
-              >
-                Upload &amp; Colorize
-              </button>
-              <button
-                type="button"
-                className={`btn ${studioOpen ? "btn-active" : ""}`}
-                style={{ padding: "0.3rem 0.65rem", fontSize: "0.8rem" }}
-                aria-expanded={studioOpen}
-                onClick={() => setStudioOpen((v) => !v)}
-              >
-                {studioOpen ? "Hide ▴" : "Options ▾"}
-              </button>
-            </div>
-          </div>
-
-          {studioOpen && (
-            <>
-              <div className="colab-studio-row">
-                <div className="colab-studio-group" style={{ flex: "1 1 320px" }}>
-                  <div className="colab-studio-label">
-                    Colorization Richness: <strong>{activeRichness.label}</strong> ({activeRichness.speed})
-                  </div>
-                  <div className="segmented richness-segmented">
-                    {COLORIZE_MODE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        className={`btn ${colorizeMode === opt.value ? "btn-active" : ""}`}
-                        style={{ padding: "0.3rem 0.55rem", fontSize: "0.8rem" }}
-                        title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
-                        onClick={() => onColorizeModeChange(opt.value)}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="colab-studio-hint">{activeRichness.desc}</div>
-                </div>
-
-                <div className="colab-studio-group" style={{ flex: "0 1 250px" }}>
-                  <div className="colab-studio-label">GPU Policy</div>
-                  <div className="segmented gpu-segmented">
-                    {GPU_MODE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        className={`btn ${gpuMode === opt.value ? "btn-active" : ""}`}
-                        style={{ padding: "0.3rem 0.5rem", fontSize: "0.78rem" }}
-                        onClick={() => onGpuModeChange(opt.value)}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="colab-studio-actions">
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={busy}
-                  onClick={() => folderInputRef.current?.click()}
-                  title="Pick a local folder of .cbz/.cbr/.cb7 files to upload and colorize"
-                >
-                  Local Folder
-                </button>
-                <button
-                  type="button"
-                  className={`btn ${showDirPanel ? "btn-active" : ""}`}
-                  disabled={busy}
-                  onClick={() => {
-                    const next = !showDirPanel;
-                    setShowDirPanel(next);
-                    if (next) void onRefreshDirectories();
-                  }}
-                >
-                  Server Directory
-                </button>
-                <label className="skip-dup-toggle">
-                  <input
-                    type="checkbox"
-                    checked={skipExistingUploads}
-                    onChange={(e) => onSkipExistingUploadsChange(e.target.checked)}
-                  />
-                  <span>Skip already-uploaded</span>
-                </label>
-              </div>
-
-              {showDirPanel && (
-                <div className="colab-dir-panel">
-                  <div className="colab-dir-controls">
-                    {directories.length > 0 && (
-                      <select
-                        className="btn"
-                        value={directories.some((d) => d.path === dirPath) ? dirPath : ""}
-                        onChange={(e) => {
-                          if (e.target.value) setDirPath(e.target.value);
-                        }}
-                        aria-label="Known comic directories"
-                      >
-                        <option value="">Select discovered folder…</option>
-                        {directories.map((d) => (
-                          <option key={d.path} value={d.path}>
-                            {d.label} ({d.comic_count} comic{d.comic_count === 1 ? "" : "s"})
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    <input
-                      type="text"
-                      className="search-input"
-                      style={{ flex: "1 1 220px" }}
-                      placeholder="/path/to/manga/folder"
-                      value={dirPath}
-                      onChange={(e) => setDirPath(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={busy || !dirPath.trim()}
-                      onClick={() => void handleConvertDirSubmit()}
-                    >
-                      Convert All ({activeRichness.shortLabel})
-                    </button>
-                  </div>
-                  <div className="colab-dir-flags">
-                    <label className="skip-dup-toggle">
-                      <input
-                        type="checkbox"
-                        checked={dirRecursive}
-                        onChange={(e) => setDirRecursive(e.target.checked)}
-                      />
-                      <span>Include subdirectories</span>
-                    </label>
-                    <label className="skip-dup-toggle">
-                      <input
-                        type="checkbox"
-                        checked={dirSkipEncoded}
-                        onChange={(e) => setDirSkipEncoded(e.target.checked)}
-                      />
-                      <span>Skip already encoded ({activeRichness.shortLabel})</span>
-                    </label>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-
-          <input
-            ref={colabInputRef}
-            type="file"
-            accept=".cbz,.cbr,.cb7"
-            multiple
-            hidden
-            onChange={(e) => {
-              if (e.target.files) {
-                void handleColabFiles(e.target.files);
-                e.target.value = "";
-              }
-            }}
-          />
-          <input
-            ref={folderInputRef}
-            type="file"
-            accept=".cbz,.cbr,.cb7"
-            multiple
-            webkitdirectory=""
-            hidden
-            onChange={(e) => {
-              if (e.target.files) {
-                void handleColabFiles(e.target.files);
-                e.target.value = "";
-              }
-            }}
-          />
-        </section>
-      )}
 
       <div className="toolbar library-toolbar">
         <input
@@ -599,6 +325,12 @@ export function ComicsView({
           <button type="button" className="btn" onClick={handleScan} disabled={busy}>
             {t(lang, "rescan")}
           </button>
+
+          {colabAvailable && (
+            <button type="button" className="btn" onClick={onOpenColab}>
+              ⚡ Colab
+            </button>
+          )}
 
           <button
             type="button"
@@ -929,34 +661,42 @@ export function ComicsView({
                     </div>
 
                     {colabAvailable && isReencodeOpen && (
-                      <div
-                        className="reencode-inline-picker"
+                      <form
+                        className="colab-inline-form"
                         onClick={(e) => e.stopPropagation()}
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          setReencodeOpenId(null);
+                          void onColorizeBook(book, reencodeSelectedMode);
+                        }}
                       >
-                        <div className="reencode-inline-title">
-                          Re-encode from original (no re-upload):
+                        <select
+                          className="btn colab-select"
+                          aria-label="Colorization style"
+                          value={reencodeSelectedMode}
+                          onChange={(e) =>
+                            setReencodeSelectedMode(e.target.value as ColorizeMode)
+                          }
+                        >
+                          {COLORIZE_MODE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {encodedModes.has(opt.value) ? `✓ ${opt.label}` : opt.label} ({opt.speed})
+                            </option>
+                          ))}
+                        </select>
+                        <div className="colab-inline-form-actions">
+                          <button type="submit" className="btn btn-primary">
+                            Queue
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => setReencodeOpenId(null)}
+                          >
+                            Cancel
+                          </button>
                         </div>
-                        <div className="reencode-inline-buttons">
-                          {COLORIZE_MODE_OPTIONS.map((opt) => {
-                            const already = encodedModes.has(opt.value);
-                            return (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                className={`btn ${already ? "btn-encoded-done" : ""}`}
-                                style={{ padding: "0.2rem 0.45rem", fontSize: "0.74rem" }}
-                                title={`${opt.label} (${opt.speed}) — ${opt.desc}`}
-                                onClick={() => {
-                                  setReencodeOpenId(null);
-                                  void onColorizeBook(book, opt.value);
-                                }}
-                              >
-                                {already ? `✓ ${opt.shortLabel}` : opt.shortLabel}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
+                      </form>
                     )}
 
                     <div
@@ -977,6 +717,7 @@ export function ComicsView({
                             title="Encode or re-encode this comic in any richness style without re-uploading"
                             onClick={(e) => {
                               e.stopPropagation();
+                              setReencodeSelectedMode(colorizeMode);
                               setReencodeOpenId((cur) => (cur === book.id ? null : book.id));
                             }}
                           >

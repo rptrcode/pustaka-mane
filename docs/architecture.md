@@ -104,8 +104,8 @@ The FastAPI backend is organized into clean domain modules with explicit boundar
 - **Library & Ingestion:**
   - `GET /api/books` — filter by `format`, `status`, `shelf_id`, `tag`, `series`, `q` (title/author search), `sort`
   - `GET /api/books/{id}`, `PATCH /api/books/{id}` (edit title/author/series/status), `DELETE /api/books/{id}` (removes uploaded file or hides/deletes index entry)
-  - `POST /api/books/upload` — multipart upload into managed `upload_dir` + immediate index
-  - `POST /api/library/scan` — trigger manual rescan; `GET /api/library/scan/status`
+  - `POST /api/books/upload` — multipart upload into managed `upload_dir` organized by collection (`<Collection>/` for comics/series, `Books/` for standalone books) + immediate index
+  - `POST /api/library/scan` — trigger manual rescan (also organizes legacy flat files inside `upload_dir` into `<Collection>/` and `<Collection>/Colorized/` without touching read-only `library_dirs`); `GET /api/library/scan/status`
   - `GET /api/books/{id}/cover` — cached WebP/JPEG cover thumbnail
   - `GET /api/books/{id}/file` — byte-range streaming (`Range` header supported) for `EPUB`, `MOBI`, `AZW3`, `FB2`, `PDF`, `MD`, `TXT`
   - `GET /api/books/{id}/pages` — comic page manifest (`page_count`, dimensions/filenames)

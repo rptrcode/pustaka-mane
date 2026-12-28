@@ -331,6 +331,8 @@ def test_colab_chunked_upload_and_download(tmp_path: Path) -> None:
         cbz_bytes[i : i + chunk_size] for i in range(0, len(cbz_bytes), chunk_size)
     ]
 
+    exec_calls: list[str] = []
+
     def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
         sub = cmd[1]
         if sub == "upload":
@@ -340,12 +342,16 @@ def test_colab_chunked_upload_and_download(tmp_path: Path) -> None:
             return subprocess.CompletedProcess(cmd, 0, "ok", "")
         if sub == "exec":
             code = input_text or ""
-            if "PUSTAKA_DL_CHUNKS" in code:
-                return subprocess.CompletedProcess(
-                    cmd, 0, f"PUSTAKA_DL_CHUNKS {len(download_parts)}\n", ""
-                )
+            exec_calls.append(code)
             if "Reassembled" in code:
                 return subprocess.CompletedProcess(cmd, 0, "[upload] Reassembled\n", "")
+            if "PUSTAKA_DL_CHUNKS" in code:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    f"PUSTAKA_PROGRESS 2 2 1\nPUSTAKA_DL_CHUNKS {len(download_parts)}\n",
+                    "",
+                )
             return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
         if sub == "download":
             remote_p = cmd[-2]
@@ -407,6 +413,9 @@ def test_colab_chunked_upload_and_download(tmp_path: Path) -> None:
     assert out_file.read_bytes() == cbz_bytes
     assert any("[upload] Chunk" in line for line in logs)
     assert any("[download] Chunk" in line for line in logs)
+    # Only 2 exec calls: reassemble upload + colorize (which pre-splits download chunks in-session)
+    assert len(exec_calls) == 2
+    assert not any("PUSTAKA_DL_CHUNKS" in line for line in logs)
 
 
 def test_colab_token_redaction_and_default_chunk_kb(tmp_path: Path) -> None:
@@ -1174,3 +1183,144 @@ def test_comic_series_inference_and_metadata_patch(tmp_path: Path) -> None:
         assert patched.status_code == 200
         assert patched.json()["series_name"] == "GitS Collection"
         assert patched.json()["series_index"] == 1.0
+
+
+def test_colab_chunk_exec_retries_and_http_download_fallback(tmp_path: Path) -> None:
+    cbz_bytes = _make_sample_cbz_bytes()
+    chunk_size = 512
+    assert len(cbz_bytes) > chunk_size * 2
+
+    attempts = {"reassemble": 0, "prepare_download": 0, "direct_download": 0}
+
+    def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        sub = cmd[1]
+        if sub == "exec":
+            code = input_text or ""
+            if "Reassembled" in code:
+                attempts["reassemble"] += 1
+                if attempts["reassemble"] == 1:
+                    return subprocess.CompletedProcess(
+                        cmd, 1, "", "RuntimeError: Connection was lost."
+                    )
+                return subprocess.CompletedProcess(cmd, 0, "[upload] Reassembled\n", "")
+            if "subprocess.Popen" in code:
+                # Simulate colorize succeeding without emitting PUSTAKA_DL_CHUNKS
+                return subprocess.CompletedProcess(
+                    cmd, 0, "PUSTAKA_PROGRESS 2 2 0\nPUSTAKA_DONE /content/output_comic.cbz\n", ""
+                )
+            if "PUSTAKA_DL_CHUNKS" in code:
+                attempts["prepare_download"] += 1
+                return subprocess.CompletedProcess(
+                    cmd, 1, "", "RuntimeError: Connection was lost."
+                )
+        if sub == "download":
+            if cmd[-2] == "/content/output_comic.cbz":
+                attempts["direct_download"] += 1
+                Path(cmd[-1]).write_bytes(cbz_bytes)
+                return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    worker_script = tmp_path / "colorize_comic.py"
+    worker_script.write_text("# mock worker\n", encoding="utf-8")
+    in_file = tmp_path / "comic.cbz"
+    out_file = tmp_path / "out.cbz"
+    in_file.write_bytes(cbz_bytes)
+
+    cfg = AppConfig(
+        paths=PathsConfig(
+            library_dirs=[str(tmp_path / "lib")],
+            upload_dir=str(tmp_path / "uploads"),
+            data_dir=str(tmp_path / "data"),
+        ),
+        scanner=ScannerConfig(scan_on_startup=False),
+        colab=ColabConfig(
+            enabled=True,
+            cli_binary="colab",
+            default_gpu="L4",
+            allow_t4_fallback=False,
+            provision_retries=0,
+            upload_retries=2,
+            upload_retry_wait_sec=0,
+            heartbeat_interval_sec=0,
+            worker_script=str(worker_script),
+        ),
+        base_dir=tmp_path,
+    )
+    runner = ColabComicRunner(
+        cfg, cmd_runner=fake_cmd, sleep_fn=lambda _: None, chunk_size_bytes=chunk_size
+    )
+    logs: list[str] = []
+    result = runner.colorize_comic(input_path=in_file, output_path=out_file, on_log=logs.append)
+
+    assert result.gpu_used == "L4"
+    assert attempts["reassemble"] == 2  # failed once, succeeded on retry
+    assert attempts["prepare_download"] == 3  # 1 initial + 2 retries
+    assert attempts["direct_download"] == 1  # fell back to direct HTTP download
+    assert out_file.read_bytes() == cbz_bytes
+    assert any("falling back to direct HTTP download" in line for line in logs)
+
+
+def test_upload_and_generated_files_organized_by_collection(tmp_path: Path) -> None:
+    cbz_bytes = _make_sample_cbz_bytes()
+
+    def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "exec":
+            return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 0\n", "")
+        if cmd[1] == "download":
+            Path(cmd[-1]).write_bytes(cbz_bytes + b"\x02")
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, _ = _make_colab_client(tmp_path, fake_cmd)
+    upload_root = (tmp_path / "uploads").resolve()
+
+    with client:
+        # 1. Uploading a comic for Colab places it under <upload_dir>/<Series>/ and generated output under <Series>/Colorized/
+        res = client.post(
+            "/api/jobs/colab/upload",
+            data={"gpu": "L4", "colorize_mode": "balanced"},
+            files={
+                "file": (
+                    "Ghost in the Shell 1.5 - Human-Error Processor 01.cbz",
+                    cbz_bytes,
+                    "application/vnd.comicbook+zip",
+                )
+            },
+        )
+        assert res.status_code == 201
+        done = _wait_for_terminal_job(client, res.json()["id"])
+        assert done["status"] == "completed"
+
+        series_dir = upload_root / "Ghost in the Shell 1.5 - Human-Error Processor"
+        assert (series_dir / "Ghost in the Shell 1.5 - Human-Error Processor 01.cbz").is_file()
+        colorized_dir = series_dir / "Colorized"
+        assert colorized_dir.is_dir()
+        colorized_files = list(colorized_dir.glob("*Colorized - Balanced*.cbz"))
+        assert len(colorized_files) == 1
+
+        # 2. Uploading a markdown book places it under <upload_dir>/Books/
+        md_res = client.post(
+            "/api/books/upload",
+            files={"file": ("my_notes.md", b"# My Notes\n\nHello", "text/markdown")},
+        )
+        assert md_res.status_code == 201
+        assert (upload_root / "Books" / "my_notes.md").is_file()
+
+        # 3. Legacy flat files in upload_root are organized on library scan without losing index
+        flat_orig = upload_root / "Akira 01.cbz"
+        flat_color = upload_root / "Akira 01 [Colorized - Balanced].cbz"
+        flat_orig.write_bytes(cbz_bytes + b"\x03")
+        flat_color.write_bytes(cbz_bytes + b"\x04")
+
+        scan_res = client.post("/api/library/scan")
+        assert scan_res.status_code == 200
+        assert not flat_orig.exists()
+        assert not flat_color.exists()
+        assert (upload_root / "Akira" / "Akira 01.cbz").is_file()
+        assert (upload_root / "Akira" / "Colorized" / "Akira 01 [Colorized - Balanced].cbz").is_file()
+
+        # 4. Discovered Colab directories include collection folders but exclude Colorized/ output folders
+        dirs = client.get("/api/jobs/colab/directories").json()
+        dir_paths = [d["path"] for d in dirs]
+        assert any(p.endswith("/Akira") for p in dir_paths)
+        assert not any(p.endswith("/Colorized") for p in dir_paths)
