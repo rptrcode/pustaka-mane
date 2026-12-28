@@ -143,6 +143,12 @@ class BookSummary(BaseModel):
     last_opened_at: str | None = None
 
 
+class BookMetadataUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=240)
+    series_name: str | None = Field(default=None, max_length=240)
+    series_index: float | None = None
+
+
 class UploadCheckItem(BaseModel):
     filename: str
     file_size: int = Field(ge=0)

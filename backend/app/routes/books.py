@@ -13,10 +13,11 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from ..auth import require_auth
 from ..comics import list_comic_pages, read_comic_page
 from ..db import utc_now_iso
-from ..extractors import SUPPORTED_EXTENSIONS
+from ..extractors import SUPPORTED_EXTENSIONS, infer_comic_series
 from ..scanner import index_single_file, scan_library
 from ..schemas import (
     COLORIZE_MODES,
+    BookMetadataUpdate,
     BookSummary,
     ColorizeMode,
     ComicPageInfo,
@@ -117,7 +118,14 @@ def _row_to_book_summary(
     own_mode: ColorizeMode | None = None
     source_book_id: str | None = None
     encoded_styles: list[EncodedStyleVariant] = []
+    series_name = str(row["series_name"] or "")
+    series_index = row["series_index"]
     if fmt in COMIC_FORMATS:
+        if not series_name:
+            inf_name, inf_idx = infer_comic_series(Path(str(row["file_path"])))
+            series_name = inf_name
+            if series_index is None:
+                series_index = inf_idx
         if output_info and book_id in output_info:
             own_mode, source_book_id = output_info[book_id]
         else:
@@ -143,8 +151,8 @@ def _row_to_book_summary(
         estimated_read_minutes=est_minutes,
         page_count=int(row["page_count"] or 0),
         language=str(row["language"] or ""),
-        series_name=str(row["series_name"] or ""),
-        series_index=row["series_index"],
+        series_name=series_name,
+        series_index=series_index,
         has_cover=has_cover,
         cover_url=f"/api/books/{book_id}/cover" if has_cover else None,
         colorize_mode=own_mode,
@@ -234,6 +242,43 @@ def list_books(
 @router.get("/books/{book_id}", response_model=BookSummary)
 def get_book(book_id: str, request: Request) -> BookSummary:
     with request.app.state.db.connect() as conn:
+        row = _fetch_book(conn, book_id)
+        output_info, variants_by_source = _load_encoded_style_maps(conn)
+    return _row_to_book_summary(
+        row,
+        output_info=output_info,
+        variants_by_source=variants_by_source,
+    )
+
+
+@router.patch("/books/{book_id}", response_model=BookSummary)
+def update_book_metadata(
+    book_id: str,
+    payload: BookMetadataUpdate,
+    request: Request,
+) -> BookSummary:
+    updates: list[str] = []
+    params: list[object] = []
+    if payload.title is not None:
+        cleaned_title = payload.title.strip()
+        if not cleaned_title:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Title cannot be empty")
+        updates.append("title = ?")
+        params.append(cleaned_title)
+    if payload.series_name is not None:
+        updates.append("series_name = ?")
+        params.append(payload.series_name.strip())
+    if "series_index" in payload.model_fields_set:
+        updates.append("series_index = ?")
+        params.append(payload.series_index)
+
+    with request.app.state.db.connect() as conn:
+        _fetch_book(conn, book_id)
+        if updates:
+            updates.append("updated_at = ?")
+            params.append(utc_now_iso())
+            params.append(book_id)
+            conn.execute(f"UPDATE books SET {', '.join(updates)} WHERE id = ?", params)
         row = _fetch_book(conn, book_id)
         output_info, variants_by_source = _load_encoded_style_maps(conn)
     return _row_to_book_summary(

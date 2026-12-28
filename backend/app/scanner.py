@@ -7,7 +7,12 @@ from typing import Literal
 
 from .config import AppConfig
 from .db import Database, utc_now_iso
-from .extractors import SUPPORTED_EXTENSIONS, extract_metadata, save_cover_thumbnail
+from .extractors import (
+    SUPPORTED_EXTENSIONS,
+    extract_metadata,
+    infer_comic_series,
+    save_cover_thumbnail,
+)
 from .schemas import ScanResult
 
 
@@ -38,12 +43,26 @@ def index_single_file(
 
     with db.connect() as conn:
         existing = conn.execute(
-            "SELECT id, file_hash, file_size, cover_path FROM books WHERE file_path = ?",
+            "SELECT id, file_hash, file_size, cover_path, series_name, series_index FROM books WHERE file_path = ?",
             (str(resolved),),
         ).fetchone()
 
         if existing is not None:
             if existing["file_hash"] == file_hash and existing["file_size"] == file_size:
+                # Backfill inferred series metadata for previously indexed comics
+                if fmt in ("cbz", "cbr", "cb7") and not str(existing["series_name"] or "").strip():
+                    inf_name, inf_idx = infer_comic_series(resolved)
+                    if inf_name:
+                        conn.execute(
+                            "UPDATE books SET series_name = ?, series_index = ?, updated_at = ? WHERE id = ?",
+                            (
+                                inf_name,
+                                existing["series_index"] if existing["series_index"] is not None else inf_idx,
+                                now,
+                                str(existing["id"]),
+                            ),
+                        )
+                        return str(existing["id"]), "updated"
                 return str(existing["id"]), "unchanged"
             book_id = str(existing["id"])
             meta = extract_metadata(resolved, fmt)

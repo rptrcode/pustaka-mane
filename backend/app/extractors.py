@@ -437,14 +437,98 @@ def extract_pdf_metadata(file_path: Path) -> ExtractedMetadata:
     )
 
 
+_COLORIZED_TAG_RE = re.compile(
+    r"\s*\[Colorized(?:\s*-\s*(?:Fast|Balanced|Rich|Style))?\](?:-[0-9a-f]{6})?",
+    re.IGNORECASE,
+)
+_HEX_SUFFIX_RE = re.compile(r"-[0-9a-f]{6}$", re.IGNORECASE)
+_TRAILING_TAGS_RE = re.compile(r"(?:\s*(?:\([^)]*\)|\[[^\]]*\]))+$")
+_SERIES_VOL_ISSUE_RE = re.compile(r"^(.+?)\s+v(\d+)\s+0*(\d+(?:\.\d+)?)$", re.IGNORECASE)
+_SERIES_LABELED_NUM_RE = re.compile(
+    r"^(.+?)\s+(?:vol\.?|volume|v|ch\.?|chapter|c|book|bk\.?|part|pt\.?|#)\s*0*(\d+(?:\.\d+)?)$",
+    re.IGNORECASE,
+)
+_SERIES_TRAILING_NUM_RE = re.compile(r"^(.+?)\s+0*(\d+(?:\.\d+)?)$")
+_GENERIC_FOLDERS = {
+    "uploads",
+    "upload",
+    "library",
+    "comics",
+    "comic",
+    "manga",
+    "books",
+    "data",
+    "downloads",
+    "tmp",
+}
+
+
+_GENERIC_PREFIXES = {
+    "chapter",
+    "ch",
+    "vol",
+    "volume",
+    "book",
+    "bk",
+    "part",
+    "pt",
+    "issue",
+    "ep",
+    "episode",
+    "no",
+}
+
+
+def infer_comic_series(file_path: Path) -> tuple[str, float | None]:
+    """Infer `(series_name, series_index)` from a comic filename (and optional subfolder)."""
+    stem = file_path.stem
+    cleaned = _COLORIZED_TAG_RE.sub("", stem).strip()
+    cleaned = _HEX_SUFFIX_RE.sub("", cleaned).strip()
+    cleaned = _TRAILING_TAGS_RE.sub("", cleaned).strip()
+    cleaned = cleaned.replace("_", " ").strip(" -.")
+    cleaned = re.sub(r"\s+", " ", cleaned)
+
+    if m := _SERIES_VOL_ISSUE_RE.match(cleaned):
+        series = m.group(1).strip(" -.")
+        vol = int(m.group(2))
+        issue = float(m.group(3))
+        if series and series.lower() not in _GENERIC_PREFIXES:
+            return series, round(vol + (issue / 100.0), 4)
+
+    if m := _SERIES_LABELED_NUM_RE.match(cleaned):
+        series = m.group(1).strip(" -.")
+        if series and series.lower() not in _GENERIC_PREFIXES:
+            return series, float(m.group(2))
+
+    if m := _SERIES_TRAILING_NUM_RE.match(cleaned):
+        series = m.group(1).strip(" -.")
+        if series and any(ch.isalpha() for ch in series) and series.lower() not in _GENERIC_PREFIXES:
+            return series, float(m.group(2))
+
+    parent_name = file_path.parent.name.strip()
+    if parent_name and parent_name.lower() not in _GENERIC_FOLDERS:
+        num_m = re.search(r"(\d+(?:\.\d+)?)", cleaned)
+        idx = float(num_m.group(1)) if num_m else None
+        return parent_name, idx
+
+    return "", None
+
+
 def extract_comic_metadata(file_path: Path, fmt: str) -> ExtractedMetadata:
     info, page_count, cover_bytes = inspect_comic_archive(file_path, fmt)
+    series_name = info.series_name
+    series_index = info.series_index
+    if not series_name:
+        inferred_name, inferred_idx = infer_comic_series(file_path)
+        series_name = inferred_name
+        if series_index is None:
+            series_index = inferred_idx
     return ExtractedMetadata(
         title=info.title or _fallback_title(file_path),
         author=info.author,
         description=info.description,
-        series_name=info.series_name,
-        series_index=info.series_index,
+        series_name=series_name,
+        series_index=series_index,
         page_count=page_count,
         cover_bytes=cover_bytes,
     )

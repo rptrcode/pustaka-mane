@@ -1134,3 +1134,43 @@ def test_colab_orphan_untracked_session_detection_and_cleanup(tmp_path: Path) ->
     assert "pustaka-20261227-220000-abc123" in stopped_targets
     assert "other-user-session" not in stopped_targets
     assert "gpu-t4-s-keep" not in stopped_targets
+
+
+def test_comic_series_inference_and_metadata_patch(tmp_path: Path) -> None:
+    from backend.app.extractors import infer_comic_series
+
+    assert infer_comic_series(Path("/data/uploads/Ghost in the Shell v1 02.cbr")) == (
+        "Ghost in the Shell",
+        1.02,
+    )
+    assert infer_comic_series(
+        Path("/data/uploads/Ghost in the Shell v1 02 [Colorized - Style]-a3a701.cbz")
+    ) == ("Ghost in the Shell", 1.02)
+    assert infer_comic_series(Path("/data/uploads/Akira Vol. 03.cbz")) == ("Akira", 3.0)
+    assert infer_comic_series(Path("/data/uploads/Berserk #12.cbr")) == ("Berserk", 12.0)
+    assert infer_comic_series(Path("/library/Nausicaa/Chapter 04.cbz")) == ("Nausicaa", 4.0)
+
+    cbz_bytes = _make_sample_cbz_bytes()
+    client, lib_dir = _make_colab_client(
+        tmp_path,
+        lambda cmd, input_text=None: subprocess.CompletedProcess(cmd, 0, "ok", ""),
+    )
+    (lib_dir / "Ghost in the Shell v1 01.cbz").write_bytes(cbz_bytes)
+    (lib_dir / "Ghost in the Shell v1 02.cbz").write_bytes(cbz_bytes + b"\x01")
+
+    with client:
+        client.post("/api/library/scan")
+        comics = client.get("/api/books?format=comic").json()
+        assert len(comics) == 2
+        assert all(c["series_name"] == "Ghost in the Shell" for c in comics)
+        assert sorted(c["series_index"] for c in comics) == [1.01, 1.02]
+
+        # Manual override via PATCH /api/books/{id}
+        first_id = comics[0]["id"]
+        patched = client.patch(
+            f"/api/books/{first_id}",
+            json={"series_name": "GitS Collection", "series_index": 1.0},
+        )
+        assert patched.status_code == 200
+        assert patched.json()["series_name"] == "GitS Collection"
+        assert patched.json()["series_index"] == 1.0

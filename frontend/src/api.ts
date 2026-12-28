@@ -81,6 +81,16 @@ export const api = {
 
   getBook: (id: string) => request<BookSummary>(`/api/books/${id}`),
 
+  updateBookMetadata: (
+    id: string,
+    payload: { title?: string; series_name?: string; series_index?: number | null },
+  ) =>
+    request<BookSummary>(`/api/books/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
   getComicPages: (id: string) => request<ComicPagesResponse>(`/api/books/${id}/pages`),
 
   getBookText: async (id: string): Promise<string> => {

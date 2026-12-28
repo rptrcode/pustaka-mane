@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { COLORIZE_MODE_OPTIONS, getColorizeModeMeta } from "../colorizeModes";
 import { t } from "../i18n";
 import type {
@@ -111,22 +111,122 @@ export function ComicsView({
   const [dirRecursive, setDirRecursive] = useState(true);
   const [dirSkipEncoded, setDirSkipEncoded] = useState(true);
   const [colorFilter, setColorFilter] = useState<"all" | "unprocessed" | "colorized" | "originals">("all");
+  const [groupMode, setGroupMode] = useState<"series" | "volumes">("series");
+  const [selectedSeriesKey, setSelectedSeriesKey] = useState<string | null>(null);
   const lang = settings.ui_language ?? "kn";
 
   const activeGpuLabel = GPU_MODE_OPTIONS.find((g) => g.value === gpuMode)?.label ?? "L4 only";
 
-  const filteredComics = comics.filter((book) => {
-    if (colorFilter === "unprocessed") {
-      return book.colorize_mode === null && book.encoded_styles.length === 0;
+  const filteredComics = useMemo(
+    () =>
+      comics.filter((book) => {
+        if (colorFilter === "unprocessed") {
+          return book.colorize_mode === null && book.encoded_styles.length === 0;
+        }
+        if (colorFilter === "colorized") {
+          return book.colorize_mode !== null;
+        }
+        if (colorFilter === "originals") {
+          return book.colorize_mode === null;
+        }
+        return true;
+      }),
+    [comics, colorFilter],
+  );
+
+  const { seriesCollections, standaloneComics } = useMemo(() => {
+    const bySeries = new Map<string, { key: string; name: string; items: BookSummary[] }>();
+    const noSeries: BookSummary[] = [];
+
+    for (const book of filteredComics) {
+      const sName = (book.series_name || "").trim();
+      if (!sName) {
+        noSeries.push(book);
+        continue;
+      }
+      const key = sName.toLowerCase();
+      const existing = bySeries.get(key);
+      if (existing) {
+        existing.items.push(book);
+      } else {
+        bySeries.set(key, { key, name: sName, items: [book] });
+      }
     }
-    if (colorFilter === "colorized") {
-      return book.colorize_mode !== null;
+
+    const collections: {
+      key: string;
+      name: string;
+      items: BookSummary[];
+      coverUrl: string | null;
+      finishedCount: number;
+      colorizedCount: number;
+      avgProgress: number;
+      continueBook: BookSummary;
+    }[] = [];
+    const singles: BookSummary[] = [...noSeries];
+
+    for (const group of bySeries.values()) {
+      if (group.items.length < 2) {
+        singles.push(...group.items);
+        continue;
+      }
+      const sorted = [...group.items].sort((a, b) => {
+        const ai = a.series_index ?? Number.POSITIVE_INFINITY;
+        const bi = b.series_index ?? Number.POSITIVE_INFINITY;
+        if (ai !== bi) return ai - bi;
+        return a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" });
+      });
+      const coverBook = sorted.find((b) => b.has_cover && b.cover_url);
+      const finishedCount = sorted.filter((b) => b.status === "finished").length;
+      const colorizedCount = sorted.filter((b) => b.colorize_mode !== null).length;
+      const avgProgress = Math.round(
+        sorted.reduce((sum, b) => sum + (b.status === "finished" ? 100 : b.progress_percent), 0) /
+          sorted.length,
+      );
+      const continueBook =
+        sorted.find((b) => b.status === "reading") ??
+        sorted.find((b) => b.status === "unread") ??
+        sorted[0];
+
+      collections.push({
+        key: group.key,
+        name: group.name,
+        items: sorted,
+        coverUrl: coverBook?.cover_url ?? null,
+        finishedCount,
+        colorizedCount,
+        avgProgress,
+        continueBook,
+      });
     }
-    if (colorFilter === "originals") {
-      return book.colorize_mode === null;
+
+    collections.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    return { seriesCollections: collections, standaloneComics: singles };
+  }, [filteredComics]);
+
+  const activeSeries = useMemo(
+    () =>
+      selectedSeriesKey
+        ? seriesCollections.find((s) => s.key === selectedSeriesKey) ?? null
+        : null,
+    [selectedSeriesKey, seriesCollections],
+  );
+
+  useEffect(() => {
+    if (selectedSeriesKey && !activeSeries) {
+      setSelectedSeriesKey(null);
     }
-    return true;
-  });
+  }, [selectedSeriesKey, activeSeries]);
+
+  async function handleColorizeSeries(items: BookSummary[]) {
+    const targets = items.filter(
+      (b) =>
+        b.colorize_mode === null && !b.encoded_styles.some((v) => v.mode === colorizeMode),
+    );
+    for (const book of targets) {
+      await onColorizeBook(book, colorizeMode);
+    }
+  }
 
   useEffect(() => {
     if (!dirPath && directories.length > 0) {
@@ -480,6 +580,18 @@ export function ComicsView({
         </div>
 
         <div className="toolbar-actions">
+          <button
+            type="button"
+            className={`btn ${groupMode === "series" ? "btn-active" : ""}`}
+            onClick={() => {
+              setSelectedSeriesKey(null);
+              setGroupMode((m) => (m === "series" ? "volumes" : "series"));
+            }}
+            title="Toggle between Series Collections and flat All Volumes view"
+          >
+            {groupMode === "series" ? "Series" : "All Volumes"}
+          </button>
+
           <button type="button" className="btn" onClick={onToggleView}>
             {settings.library_view === "grid" ? t(lang, "listView") : t(lang, "gridView")}
           </button>
@@ -557,8 +669,157 @@ export function ComicsView({
           </p>
         </div>
       ) : (
-        <div className={settings.library_view === "grid" ? "book-grid" : "book-list"}>
-          {filteredComics.map((book) => {
+        <>
+          {groupMode === "series" && activeSeries && (
+            <div className="series-detail-header">
+              <div className="series-detail-left">
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "0.3rem 0.6rem", fontSize: "0.82rem" }}
+                  onClick={() => setSelectedSeriesKey(null)}
+                >
+                  ← Series
+                </button>
+                <div style={{ minWidth: 0 }}>
+                  <div className="series-detail-title">{activeSeries.name}</div>
+                  <div className="series-detail-sub">
+                    {activeSeries.items.length} vol{activeSeries.items.length === 1 ? "" : "s"} ·{" "}
+                    {activeSeries.finishedCount}/{activeSeries.items.length} finished ·{" "}
+                    {activeSeries.avgProgress}%
+                  </div>
+                </div>
+              </div>
+              <div className="series-detail-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ padding: "0.3rem 0.65rem", fontSize: "0.8rem" }}
+                  onClick={() => onOpenBook(activeSeries.continueBook)}
+                >
+                  Continue
+                </button>
+                {colabAvailable &&
+                  activeSeries.items.some(
+                    (b) =>
+                      b.colorize_mode === null &&
+                      !b.encoded_styles.some((v) => v.mode === colorizeMode),
+                  ) && (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: "0.3rem 0.65rem", fontSize: "0.8rem" }}
+                      onClick={() => void handleColorizeSeries(activeSeries.items)}
+                    >
+                      Colorize Series ({activeRichness.shortLabel})
+                    </button>
+                  )}
+              </div>
+            </div>
+          )}
+
+          {groupMode === "series" && !activeSeries && seriesCollections.length > 0 && (
+            <section style={{ marginBottom: standaloneComics.length > 0 ? "1.25rem" : 0 }}>
+              <div className={settings.library_view === "grid" ? "book-grid" : "book-list"}>
+                {seriesCollections.map((series) => (
+                  <article
+                    key={series.key}
+                    className={`book-card series-card ${
+                      settings.library_view === "list" ? "book-card-list" : ""
+                    }`}
+                    onClick={() => setSelectedSeriesKey(series.key)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedSeriesKey(series.key);
+                      }
+                    }}
+                  >
+                    <div className="book-cover-wrap series-cover-wrap">
+                      {series.coverUrl ? (
+                        <img
+                          src={series.coverUrl}
+                          alt={`${series.name} series cover`}
+                          className="book-cover-img"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="book-cover-placeholder">
+                          <span className="badge">Series</span>
+                          <span className="book-cover-placeholder-title">{series.name}</span>
+                        </div>
+                      )}
+                      <span className="series-count-pill">{series.items.length} vols</span>
+                    </div>
+
+                    <div className="book-card-body">
+                      <div>
+                        <div className="book-card-header">
+                          <h2 className="book-title">{series.name}</h2>
+                          <span className="badge">Series</span>
+                        </div>
+                        <div className="encoded-styles-row">
+                          <span className="encoded-styles-label">
+                            {series.finishedCount}/{series.items.length} finished
+                            {series.colorizedCount > 0 ? ` · ${series.colorizedCount} colorized` : ""}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="book-meta" style={{ marginBottom: "0.4rem" }}>
+                          <span>{series.items.length} volumes</span>
+                          <span>{series.avgProgress}%</span>
+                        </div>
+                        <div className="progress-track">
+                          <div
+                            className="progress-fill"
+                            style={{ width: `${Math.min(100, Math.max(0, series.avgProgress))}%` }}
+                          />
+                        </div>
+                        <div
+                          className="book-meta book-card-footer"
+                          style={{ marginTop: "0.55rem", justifyContent: "flex-end", gap: "0.35rem" }}
+                        >
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ padding: "0.2rem 0.55rem", fontSize: "0.78rem" }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenBook(series.continueBook);
+                            }}
+                          >
+                            Continue
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {groupMode === "series" &&
+            !activeSeries &&
+            seriesCollections.length > 0 &&
+            standaloneComics.length > 0 && (
+              <div className="series-section-divider">Standalone Comics</div>
+            )}
+
+          {(groupMode === "volumes" ||
+            activeSeries !== null ||
+            standaloneComics.length > 0) && (
+            <div className={settings.library_view === "grid" ? "book-grid" : "book-list"}>
+              {(activeSeries
+                ? activeSeries.items
+                : groupMode === "series"
+                  ? standaloneComics
+                  : filteredComics
+              ).map((book) => {
             const encodedModes = new Set(book.encoded_styles.map((v) => v.mode));
             const isReencodeOpen = reencodeOpenId === book.id;
 
@@ -746,7 +1007,9 @@ export function ComicsView({
               </article>
             );
           })}
-        </div>
+            </div>
+          )}
+        </>
       )}
     </main>
   );
