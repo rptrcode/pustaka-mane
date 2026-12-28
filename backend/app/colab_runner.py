@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator
 
 from .config import AppConfig, detect_colab_binary
 from .schemas import normalize_colorize_mode
@@ -97,7 +97,12 @@ def build_colorize_exec_code(
     """
     mode = normalize_colorize_mode(colorize_mode)
     code = (
-        "import os, subprocess, sys\n"
+        "import glob, os, subprocess, sys\n"
+        f"for _stale in [{remote_output!r}] + glob.glob('/content/.pustaka_dl_*.part'):\n"
+        "    try:\n"
+        "        os.unlink(_stale)\n"
+        "    except OSError:\n"
+        "        pass\n"
         "env = os.environ.copy()\n"
         "env['PYTHONUNBUFFERED'] = '1'\n"
         f"proc = subprocess.Popen([sys.executable, '-u', {remote_script!r}, "
@@ -111,6 +116,7 @@ def build_colorize_exec_code(
         "rc = proc.wait()\n"
         "if rc != 0:\n"
         "    raise SystemExit(rc)\n"
+        f"try:\n    os.unlink({remote_input!r})\nexcept OSError:\n    pass\n"
     )
     if download_chunk_size_bytes > 0:
         code += _build_download_split_code(remote_output, download_chunk_size_bytes)
@@ -217,6 +223,19 @@ class ColabRunResult:
     total_pages: int
     processed_pages: int
     skipped_color_pages: int
+
+
+@dataclass
+class ColabActiveSession:
+    """Handle for a live Colab GPU session reused across consecutive queued jobs."""
+
+    colab_exe: str
+    session_name: str
+    gpu_used: str
+    start_balance_cu: float | None
+    debug_logger: _ColabDebugLogger | None
+    _lock_cm: Any
+    closed: bool = False
 
 
 def parse_gpu_candidates(gpu: str, *, allow_t4_fallback: bool) -> list[str]:
@@ -814,19 +833,70 @@ class ColabComicRunner:
                         pct = round(((idx + 1) / dl_chunks) * 100)
                         on_line(f"[download] Chunk {idx + 1}/{dl_chunks} ({pct}%)")
 
-    def colorize_comic(
+    def _stop_session_remote(
+        self,
+        colab_exe: str,
+        session_name: str,
+        *,
+        start_balance_cu: float | None = None,
+        on_log: Callable[[str], None] | None = None,
+        debug_logger: _ColabDebugLogger | None = None,
+    ) -> None:
+        """Unconditionally close a Colab session (never passes cancel_event so teardown always runs)."""
+        closed = False
+        for stop_attempt in range(2):
+            try:
+                stop_proc = self._invoke(
+                    [colab_exe, "stop", "-s", session_name],
+                    label="stop runtime" if stop_attempt == 0 else "stop runtime (retry)",
+                    timeout_sec=20.0,
+                    debug_logger=debug_logger,
+                )
+                if stop_proc.returncode == 0:
+                    closed = True
+                    break
+            except Exception as exc:  # pragma: no cover - defensive cleanup
+                _LOG.warning("Failed to stop Colab session %s: %s", session_name, exc)
+        if not closed:
+            orphans_stopped = self._cleanup_orphaned_sessions(
+                colab_exe,
+                on_log=on_log,
+                debug_logger=debug_logger,
+            )
+            if orphans_stopped > 0:
+                closed = True
+        if on_log:
+            on_log(
+                f"[colab] Closed session '{session_name}'"
+                if closed
+                else f"[colab] Attempted to close session '{session_name}'"
+            )
+        with self._active_session_lock:
+            if self._active_session and self._active_session[1] == session_name:
+                self._active_session = None
+
+        end_usage = self.get_usage(force_refresh=True)
+        if end_usage.available:
+            end_line = format_usage_log_line(
+                "End",
+                end_usage,
+                start_balance=start_balance_cu,
+            )
+            if debug_logger is not None:
+                debug_logger.write(end_line)
+            if on_log:
+                on_log(end_line)
+
+    def open_session(
         self,
         *,
-        input_path: Path,
-        output_path: Path,
         gpu: str | None = None,
         allow_t4_fallback: bool | None = None,
-        colorize_mode: str = "style",
         on_status: Callable[[str, str, float | None], None] | None = None,
-        on_progress: Callable[[int, int, int], None] | None = None,
         on_log: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
-    ) -> ColabRunResult:
+    ) -> ColabActiveSession:
+        """Acquire exclusive lock, provision 1 Colab GPU VM, and upload `colorize_comic.py` once."""
         cfg = self._config.colab
         if not cfg.enabled:
             raise ColabRunnerError("Colab processing is disabled in config.yaml")
@@ -852,21 +922,164 @@ class ColabComicRunner:
             f"{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-"
             f"{uuid.uuid4().hex[:6]}"
         )
+        remote_script = "/content/colorize_comic.py"
+
+        debug_logger: _ColabDebugLogger | None = None
+        if cfg.debug_logs:
+            debug_logger = _ColabDebugLogger(self._config.colab_debug_log_path / f"{session_name}.log")
+            debug_logger.write(f"SESSION START session={session_name} candidates={candidates}")
+            if on_log:
+                on_log(f"[debug] Full Colab log: {debug_logger.path}")
+
+        lock_cm = self._exclusive_session_lock()
+        lock_cm.__enter__()
+        session_attempted = False
+        start_balance_cu: float | None = None
+        try:
+            # 0. Log starting Colab quota
+            start_usage = self.get_usage(force_refresh=True)
+            if start_usage.available:
+                start_balance_cu = start_usage.balance_cu
+                start_line = format_usage_log_line("Start", start_usage)
+                if debug_logger is not None:
+                    debug_logger.write(start_line)
+                if on_log:
+                    on_log(start_line)
+
+            # 0.5 Pre-flight cleanup of any untracked `[?]` or stale `pustaka-*` Colab runtimes
+            self._cleanup_orphaned_sessions(
+                colab_exe,
+                on_log=on_log,
+                debug_logger=debug_logger,
+            )
+
+            def _defensive_stop() -> None:
+                try:
+                    proc = self._invoke(
+                        [colab_exe, "stop", "-s", session_name],
+                        label="stop timed-out runtime",
+                        timeout_sec=15.0,
+                        debug_logger=debug_logger,
+                    )
+                    if proc.returncode != 0:
+                        self._cleanup_orphaned_sessions(
+                            colab_exe,
+                            on_log=on_log,
+                            debug_logger=debug_logger,
+                        )
+                except Exception:
+                    pass
+
+            # 1. Provision GPU runtime
+            gpu_used: str | None = None
+            last_err: Exception | None = None
+            for idx, cand in enumerate(candidates):
+                if on_status:
+                    on_status("provisioning", f"Provisioning Colab {cand} GPU...", 2.0)
+                session_attempted = True
+                with self._active_session_lock:
+                    self._active_session = (colab_exe, session_name)
+                try:
+                    self._run_checked(
+                        [colab_exe, "new", "-s", session_name, "--gpu", cand],
+                        label=f"provision {cand}",
+                        on_line=on_log,
+                        cancel_event=cancel_event,
+                        retries=cfg.provision_retries,
+                        retry_wait_sec=cfg.provision_retry_wait_sec,
+                        heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+                        timeout_sec=float(cfg.provision_timeout_sec),
+                        on_timeout=_defensive_stop,
+                        debug_logger=debug_logger,
+                    )
+                    gpu_used = cand
+                    break
+                except ColabRunnerError as exc:
+                    last_err = exc
+                    if idx + 1 < len(candidates):
+                        fallback_msg = f"[colab] Falling back from {cand} to {candidates[idx + 1]}..."
+                        if debug_logger is not None:
+                            debug_logger.write(fallback_msg)
+                        if on_log:
+                            on_log(fallback_msg)
+            if gpu_used is None:
+                assert last_err is not None
+                raise last_err
+
+            active_usage = self.get_usage(force_refresh=True)
+            if active_usage.available:
+                active_line = format_usage_log_line(f"Runtime active ({gpu_used})", active_usage)
+                if debug_logger is not None:
+                    debug_logger.write(active_line)
+                if on_log:
+                    on_log(active_line)
+
+            # 2. Upload worker script once per session
+            if on_status:
+                on_status("uploading", f"Uploading worker script to Colab {gpu_used}...", 6.0)
+            self._upload_file(
+                colab_exe,
+                session_name,
+                worker_script,
+                remote_script,
+                on_line=on_log,
+                cancel_event=cancel_event,
+                debug_logger=debug_logger,
+            )
+
+            return ColabActiveSession(
+                colab_exe=colab_exe,
+                session_name=session_name,
+                gpu_used=gpu_used,
+                start_balance_cu=start_balance_cu,
+                debug_logger=debug_logger,
+                _lock_cm=lock_cm,
+            )
+        except BaseException as exc:
+            if debug_logger is not None:
+                debug_logger.write(f"SESSION OPEN FAILED: {type(exc).__name__}: {exc}")
+            try:
+                if session_attempted:
+                    self._stop_session_remote(
+                        colab_exe,
+                        session_name,
+                        start_balance_cu=start_balance_cu,
+                        on_log=on_log,
+                        debug_logger=debug_logger,
+                    )
+            finally:
+                if debug_logger is not None:
+                    debug_logger.close()
+                lock_cm.__exit__(None, None, None)
+            raise
+
+    def run_in_session(
+        self,
+        session: ColabActiveSession,
+        *,
+        input_path: Path,
+        output_path: Path,
+        colorize_mode: str = "style",
+        on_status: Callable[[str, str, float | None], None] | None = None,
+        on_progress: Callable[[int, int, int], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> ColabRunResult:
+        """Upload, colorize, and download one comic inside an already-open Colab session."""
+        cfg = self._config.colab
         ext = input_path.suffix.lower() or ".cbz"
         remote_input = f"/content/input_comic{ext}"
         remote_output = "/content/output_comic.cbz"
         remote_script = "/content/colorize_comic.py"
+        debug_logger = session.debug_logger
+
+        if debug_logger is not None:
+            debug_logger.write(
+                f"JOB START session={session.session_name} input={input_path} mode={colorize_mode}"
+            )
 
         stats = {"processed": 0, "total": 0, "skipped": 0}
         dl_state: dict[str, int | None] = {"chunks": None}
-        debug_logger: _ColabDebugLogger | None = None
-        if cfg.debug_logs:
-            debug_logger = _ColabDebugLogger(self._config.colab_debug_log_path / f"{session_name}.log")
-            debug_logger.write(
-                f"JOB START session={session_name} input={input_path} candidates={candidates}"
-            )
-            if on_log:
-                on_log(f"[debug] Full Colab log: {debug_logger.path}")
 
         def _handle_line(line: str) -> None:
             if m := _DL_CHUNKS_RE.match(line.strip()):
@@ -886,222 +1099,134 @@ class ColabComicRunner:
                     on_progress(processed, total, skipped)
 
         try:
-            with self._exclusive_session_lock():
-                # 0. Log starting Colab quota
-                start_usage = self.get_usage(force_refresh=True)
-                if start_usage.available:
-                    start_line = format_usage_log_line("Start", start_usage)
-                    if debug_logger is not None:
-                        debug_logger.write(start_line)
-                    if on_log:
-                        on_log(start_line)
+            if on_status:
+                on_status("uploading", f"Uploading {input_path.name} to Colab {session.gpu_used}...", 8.0)
+            self._upload_file(
+                session.colab_exe,
+                session.session_name,
+                input_path,
+                remote_input,
+                on_line=_handle_line,
+                cancel_event=cancel_event,
+                debug_logger=debug_logger,
+            )
 
-                # 0.5 Pre-flight cleanup of any untracked `[?]` or stale `pustaka-*` Colab runtimes
-                self._cleanup_orphaned_sessions(
-                    colab_exe,
-                    on_log=on_log,
-                    debug_logger=debug_logger,
+            if on_status:
+                on_status("running", f"Starting colorization on Colab {session.gpu_used}...", 12.0)
+            exec_code = build_colorize_exec_code(
+                remote_script,
+                remote_input,
+                remote_output,
+                colorize_mode=colorize_mode,
+                download_chunk_size_bytes=self._chunk_size_bytes,
+            )
+            exec_cmd = [
+                session.colab_exe,
+                "exec",
+                "-s",
+                session.session_name,
+                "--timeout",
+                "0",
+                "--env",
+                "PYTHONUNBUFFERED=1",
+            ]
+            hf_token = resolve_host_hf_token()
+            if hf_token:
+                exec_cmd.extend(["--env", f"HF_TOKEN={hf_token}"])
+            self._run_checked(
+                exec_cmd,
+                label="colorize comic",
+                input_text=exec_code,
+                on_line=_handle_line,
+                cancel_event=cancel_event,
+                heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+                debug_logger=debug_logger,
+            )
+
+            if on_status:
+                on_status("downloading", "Downloading colorized comic from Colab...", 94.0)
+            self._download_file(
+                session.colab_exe,
+                session.session_name,
+                remote_output,
+                output_path,
+                on_line=_handle_line,
+                cancel_event=cancel_event,
+                debug_logger=debug_logger,
+                pre_split_chunks=dl_state["chunks"],
+            )
+
+            if debug_logger is not None:
+                debug_logger.write(
+                    f"JOB COMPLETE gpu={session.gpu_used} pages={stats['processed']}/{stats['total']} "
+                    f"skipped={stats['skipped']}"
                 )
-
-                # 1. Provision GPU runtime (wrapped in outer try/finally so ANY error, timeout,
-                #    or cancellation after attempting `colab new` ALWAYS closes the Colab session)
-                def _defensive_stop() -> None:
-                    try:
-                        proc = self._invoke(
-                            [colab_exe, "stop", "-s", session_name],
-                            label="stop timed-out runtime",
-                            timeout_sec=15.0,
-                            debug_logger=debug_logger,
-                        )
-                        if proc.returncode != 0:
-                            self._cleanup_orphaned_sessions(
-                                colab_exe,
-                                on_log=on_log,
-                                debug_logger=debug_logger,
-                            )
-                    except Exception:
-                        pass
-
-                session_attempted = False
-                try:
-                    gpu_used: str | None = None
-                    last_err: Exception | None = None
-                    for idx, cand in enumerate(candidates):
-                        if on_status:
-                            on_status("provisioning", f"Provisioning Colab {cand} GPU...", 2.0)
-                        session_attempted = True
-                        with self._active_session_lock:
-                            self._active_session = (colab_exe, session_name)
-                        try:
-                            self._run_checked(
-                                [colab_exe, "new", "-s", session_name, "--gpu", cand],
-                                label=f"provision {cand}",
-                                on_line=_handle_line,
-                                cancel_event=cancel_event,
-                                retries=cfg.provision_retries,
-                                retry_wait_sec=cfg.provision_retry_wait_sec,
-                                heartbeat_interval_sec=cfg.heartbeat_interval_sec,
-                                timeout_sec=float(cfg.provision_timeout_sec),
-                                on_timeout=_defensive_stop,
-                                debug_logger=debug_logger,
-                            )
-                            gpu_used = cand
-                            break
-                        except ColabRunnerError as exc:
-                            last_err = exc
-                            if idx + 1 < len(candidates):
-                                fallback_msg = f"[colab] Falling back from {cand} to {candidates[idx + 1]}..."
-                                if debug_logger is not None:
-                                    debug_logger.write(fallback_msg)
-                                if on_log:
-                                    on_log(fallback_msg)
-                    if gpu_used is None:
-                        assert last_err is not None
-                        raise last_err
-
-                    active_usage = self.get_usage(force_refresh=True)
-                    if active_usage.available:
-                        active_line = format_usage_log_line(f"Runtime active ({gpu_used})", active_usage)
-                        if debug_logger is not None:
-                            debug_logger.write(active_line)
-                        if on_log:
-                            on_log(active_line)
-
-                    # 2. Upload worker script & comic archive (chunked if > transfer_chunk_kb)
-                    if on_status:
-                        on_status("uploading", f"Uploading {input_path.name} to Colab {gpu_used}...", 8.0)
-                    self._upload_file(
-                        colab_exe,
-                        session_name,
-                        worker_script,
-                        remote_script,
-                        on_line=_handle_line,
-                        cancel_event=cancel_event,
-                        debug_logger=debug_logger,
-                    )
-                    self._upload_file(
-                        colab_exe,
-                        session_name,
-                        input_path,
-                        remote_input,
-                        on_line=_handle_line,
-                        cancel_event=cancel_event,
-                        debug_logger=debug_logger,
-                    )
-
-                    # 3. Execute colorization on Colab GPU (and pre-split output chunks in the same exec
-                    #    session when chunked transfers are enabled, avoiding a second WebSocket connect)
-                    if on_status:
-                        on_status("running", f"Starting colorization on Colab {gpu_used}...", 12.0)
-                    exec_code = build_colorize_exec_code(
-                        remote_script,
-                        remote_input,
-                        remote_output,
-                        colorize_mode=colorize_mode,
-                        download_chunk_size_bytes=self._chunk_size_bytes,
-                    )
-                    exec_cmd = [
-                        colab_exe,
-                        "exec",
-                        "-s",
-                        session_name,
-                        "--timeout",
-                        "0",
-                        "--env",
-                        "PYTHONUNBUFFERED=1",
-                    ]
-                    hf_token = resolve_host_hf_token()
-                    if hf_token:
-                        exec_cmd.extend(["--env", f"HF_TOKEN={hf_token}"])
-                    self._run_checked(
-                        exec_cmd,
-                        label="colorize comic",
-                        input_text=exec_code,
-                        on_line=_handle_line,
-                        cancel_event=cancel_event,
-                        heartbeat_interval_sec=cfg.heartbeat_interval_sec,
-                        debug_logger=debug_logger,
-                    )
-
-                    # 4. Download colorized CBZ (chunked if > transfer_chunk_kb)
-                    if on_status:
-                        on_status("downloading", "Downloading colorized comic from Colab...", 94.0)
-                    self._download_file(
-                        colab_exe,
-                        session_name,
-                        remote_output,
-                        output_path,
-                        on_line=_handle_line,
-                        cancel_event=cancel_event,
-                        debug_logger=debug_logger,
-                        pre_split_chunks=dl_state["chunks"],
-                    )
-                finally:
-                    if session_attempted:
-                        # Unconditionally close Colab session on success, error, timeout, or cancel
-                        # (never pass cancel_event to stop so cancellation cannot skip teardown)
-                        closed = False
-                        for stop_attempt in range(2):
-                            try:
-                                stop_proc = self._invoke(
-                                    [colab_exe, "stop", "-s", session_name],
-                                    label="stop runtime" if stop_attempt == 0 else "stop runtime (retry)",
-                                    timeout_sec=20.0,
-                                    debug_logger=debug_logger,
-                                )
-                                if stop_proc.returncode == 0:
-                                    closed = True
-                                    break
-                            except Exception as exc:  # pragma: no cover - defensive cleanup
-                                _LOG.warning("Failed to stop Colab session %s: %s", session_name, exc)
-                        if not closed:
-                            # If `colab new` was cancelled/timed out before local registration,
-                            # the remote VM appears as an untracked `[?]` endpoint in `colab sessions`.
-                            orphans_stopped = self._cleanup_orphaned_sessions(
-                                colab_exe,
-                                on_log=on_log,
-                                debug_logger=debug_logger,
-                            )
-                            if orphans_stopped > 0:
-                                closed = True
-                        if on_log:
-                            on_log(
-                                f"[colab] Closed session '{session_name}'"
-                                if closed
-                                else f"[colab] Attempted to close session '{session_name}'"
-                            )
-                        with self._active_session_lock:
-                            if self._active_session and self._active_session[1] == session_name:
-                                self._active_session = None
-
-                        end_usage = self.get_usage(force_refresh=True)
-                        if end_usage.available:
-                            end_line = format_usage_log_line(
-                                "End",
-                                end_usage,
-                                start_balance=start_usage.balance_cu if start_usage.available else None,
-                            )
-                            if debug_logger is not None:
-                                debug_logger.write(end_line)
-                            if on_log:
-                                on_log(end_line)
-
-                if debug_logger is not None:
-                    debug_logger.write(
-                        f"JOB COMPLETE gpu={gpu_used} pages={stats['processed']}/{stats['total']} "
-                        f"skipped={stats['skipped']}"
-                    )
-                return ColabRunResult(
-                    gpu_used=gpu_used,
-                    output_path=output_path,
-                    total_pages=stats["total"],
-                    processed_pages=stats["processed"],
-                    skipped_color_pages=stats["skipped"],
-                )
+            return ColabRunResult(
+                gpu_used=session.gpu_used,
+                output_path=output_path,
+                total_pages=stats["total"],
+                processed_pages=stats["processed"],
+                skipped_color_pages=stats["skipped"],
+            )
         except Exception as exc:
             if debug_logger is not None:
                 debug_logger.write(f"JOB FAILED: {type(exc).__name__}: {exc}")
             raise
+
+    def close_session(
+        self,
+        session: ColabActiveSession,
+        *,
+        on_log: Callable[[str], None] | None = None,
+    ) -> None:
+        """Close a Colab session, log end quota, and release the exclusive session lock."""
+        if session.closed:
+            return
+        session.closed = True
+        try:
+            self._stop_session_remote(
+                session.colab_exe,
+                session.session_name,
+                start_balance_cu=session.start_balance_cu,
+                on_log=on_log,
+                debug_logger=session.debug_logger,
+            )
         finally:
-            if debug_logger is not None:
-                debug_logger.close()
+            if session.debug_logger is not None:
+                session.debug_logger.close()
+            session._lock_cm.__exit__(None, None, None)
+
+    def colorize_comic(
+        self,
+        *,
+        input_path: Path,
+        output_path: Path,
+        gpu: str | None = None,
+        allow_t4_fallback: bool | None = None,
+        colorize_mode: str = "style",
+        on_status: Callable[[str, str, float | None], None] | None = None,
+        on_progress: Callable[[int, int, int], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> ColabRunResult:
+        """Single-shot convenience wrapper: open session, colorize one comic, close session."""
+        session = self.open_session(
+            gpu=gpu,
+            allow_t4_fallback=allow_t4_fallback,
+            on_status=on_status,
+            on_log=on_log,
+            cancel_event=cancel_event,
+        )
+        try:
+            return self.run_in_session(
+                session,
+                input_path=input_path,
+                output_path=output_path,
+                colorize_mode=colorize_mode,
+                on_status=on_status,
+                on_progress=on_progress,
+                on_log=on_log,
+                cancel_event=cancel_event,
+            )
+        finally:
+            self.close_session(session, on_log=on_log)

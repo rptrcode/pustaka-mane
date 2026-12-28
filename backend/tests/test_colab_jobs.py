@@ -988,10 +988,10 @@ def test_sequential_non_overlapping_colab_sessions_and_uploaded_files_filter(tmp
             done = _wait_for_terminal_job(client, r.json()["id"], timeout=8.0)
             assert done["status"] == "completed"
 
-        # Strictly 1 Colab session at a time & unique session names
+        # Strictly 1 Colab session at a time, reused across all 3 queued jobs, and closed at end
         assert state["max_active"] == 1
-        assert len(state["sessions"]) == 3
-        assert len(set(state["sessions"])) == 3
+        assert state["active"] == 0
+        assert len(state["sessions"]) == 1
 
         # source_type=uploaded filter returns only uploaded files (and exposes filename)
         uploaded = client.get("/api/books?source_type=uploaded").json()
@@ -1324,3 +1324,64 @@ def test_upload_and_generated_files_organized_by_collection(tmp_path: Path) -> N
         dir_paths = [d["path"] for d in dirs]
         assert any(p.endswith("/Akira") for p in dir_paths)
         assert not any(p.endswith("/Colorized") for p in dir_paths)
+
+
+def test_colab_batch_pending_jobs_reuse_single_session(tmp_path: Path) -> None:
+    cbz_base = _make_sample_cbz_bytes()
+    counts = {"new": 0, "stop": 0, "worker_uploads": 0, "exec": 0}
+    sessions_used: list[str] = []
+
+    def batch_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        sub = cmd[1]
+        if sub == "new":
+            counts["new"] += 1
+            sessions_used.append(cmd[cmd.index("-s") + 1])
+            return subprocess.CompletedProcess(cmd, 0, "ready", "")
+        if sub == "upload":
+            if cmd[-1] == "/content/colorize_comic.py":
+                counts["worker_uploads"] += 1
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        if sub == "exec":
+            counts["exec"] += 1
+            return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
+        if sub == "download":
+            Path(cmd[-1]).write_bytes(cbz_base + bytes([counts["exec"]]))
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        if sub == "stop":
+            counts["stop"] += 1
+            return subprocess.CompletedProcess(cmd, 0, "stopped", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, lib_dir = _make_colab_client(tmp_path, batch_cmd)
+    series_dir = lib_dir / "Nausicaa"
+    series_dir.mkdir(parents=True, exist_ok=True)
+    for idx in (1, 2, 3):
+        (series_dir / f"Nausicaa 0{idx}.cbz").write_bytes(cbz_base + bytes([idx + 10]))
+
+    with client:
+        res = client.post(
+            "/api/jobs/colab/directory",
+            json={
+                "directory": str(series_dir),
+                "recursive": True,
+                "gpu": "L4",
+                "allow_t4_fallback": False,
+                "colorize_mode": "balanced",
+                "skip_already_encoded": True,
+            },
+        )
+        assert res.status_code == 201
+        body = res.json()
+        assert body["queued_count"] == 3
+
+        done_jobs = [_wait_for_terminal_job(client, j["id"], timeout=8.0) for j in body["jobs"]]
+        assert all(j["status"] == "completed" for j in done_jobs)
+
+        # All 3 pending comics were clubbed into ONE Colab session
+        assert counts["new"] == 1
+        assert counts["worker_uploads"] == 1
+        assert counts["exec"] == 3
+        assert counts["stop"] == 1
+        assert len(sessions_used) == 1
+        assert any("Reusing warm Colab L4 session" in (done_jobs[1]["log_tail"] or "") for _ in [1])
+        assert any("Closed session" in (done_jobs[2]["log_tail"] or "") for _ in [1])

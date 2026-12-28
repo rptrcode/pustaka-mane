@@ -120,8 +120,9 @@ The FastAPI backend is organized into clean domain modules with explicit boundar
   - `GET /api/books/{id}/highlights/export.md` — download Markdown export of highlights & notes
   - `POST /api/stats/sessions`, `GET /api/stats/summary` — reading time, finished counts, streaks
 - **Colab GPU Processing & Notifications:**
-  - `POST /api/jobs/colab/upload` — upload comic archive (`.cbz`/`.cbr`/`.cb7`) and enqueue Colab L4/T4 colorization
+  - `POST /api/jobs/colab/upload` — upload comic archive (`.cbz`/`.cbr`/`.cb7`) into its collection folder and enqueue Colab L4/T4 colorization
   - `POST /api/jobs/colab/books/{book_id}` — enqueue an existing library comic without re-uploading
+  - `POST /api/jobs/colab/directory` — batch-enqueue all comics in a server folder; all consecutive compatible pending jobs reuse **one** warm Colab GPU session and stop the VM automatically when the queue empties
   - `GET /api/jobs`, `GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/retry`, `POST /api/jobs/{job_id}/cancel`, `POST /api/jobs/mark-seen`
 - **Personal Book Tracker (migrated from Smruthi):**
   - `GET /api/tracker/books/summary` — total, reading now, finished this year, pages read, lent out

@@ -10,7 +10,12 @@ import threading
 import uuid
 from pathlib import Path
 
-from .colab_runner import ColabCancelledError, ColabComicRunner
+from .colab_runner import (
+    ColabActiveSession,
+    ColabCancelledError,
+    ColabComicRunner,
+    parse_gpu_candidates,
+)
 from .config import AppConfig
 from .db import Database, utc_now_iso
 from .extractors import resolve_collection_upload_dir
@@ -434,26 +439,59 @@ class ColabJobManager:
         with self._db.connect() as conn:
             conn.execute(f"UPDATE processing_jobs SET {cols} WHERE id = ?", vals)
 
-    def _worker_loop(self) -> None:
-        while not self._stop_event.is_set():
-            try:
-                job_id = self._queue.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            if job_id is None:
-                break
-            try:
-                self._process_job(job_id)
-            except Exception as exc:  # pragma: no cover - defensive guard
-                _LOG.exception("Unhandled error in Colab worker for job %s: %s", job_id, exc)
-            finally:
-                self._queue.task_done()
+    def _has_queued_jobs(self, *, exclude_job_id: str | None = None) -> bool:
+        with self._db.connect() as conn:
+            if exclude_job_id:
+                row = conn.execute(
+                    "SELECT 1 FROM processing_jobs WHERE status = 'queued' AND id != ? LIMIT 1",
+                    (exclude_job_id,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT 1 FROM processing_jobs WHERE status = 'queued' LIMIT 1"
+                ).fetchone()
+        return row is not None
 
-    def _process_job(self, job_id: str) -> None:
+    def _worker_loop(self) -> None:
+        active_session: ColabActiveSession | None = None
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    if active_session is not None:
+                        job_id = self._queue.get_nowait()
+                    else:
+                        job_id = self._queue.get(timeout=0.5)
+                except queue.Empty:
+                    if active_session is not None and not self._has_queued_jobs():
+                        self._runner.close_session(active_session)
+                        active_session = None
+                    continue
+                if job_id is None:
+                    self._queue.task_done()
+                    break
+                try:
+                    active_session = self._process_job(job_id, active_session)
+                except Exception as exc:  # pragma: no cover - defensive guard
+                    _LOG.exception("Unhandled error in Colab worker for job %s: %s", job_id, exc)
+                    if active_session is not None:
+                        self._runner.close_session(active_session)
+                        active_session = None
+                finally:
+                    self._queue.task_done()
+        finally:
+            if active_session is not None:
+                self._runner.close_session(active_session)
+                active_session = None
+
+    def _process_job(
+        self,
+        job_id: str,
+        session: ColabActiveSession | None = None,
+    ) -> ColabActiveSession | None:
         with self._db.connect() as conn:
             row = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None or row["status"] != "queued":
-            return
+            return session
 
         cancel_event = threading.Event()
         with self._lock:
@@ -491,13 +529,41 @@ class ColabJobManager:
             if not source_path.is_file():
                 raise FileNotFoundError(f"Source file no longer exists: {source_path.name}")
 
-            self._update_job(
-                job_id,
-                status="provisioning",
-                started_at=utc_now_iso(),
-                progress_percent=2.0,
-                stage_message=f"Provisioning Colab {row['gpu_requested']} GPU...",
-            )
+            req_gpu = str(row["gpu_requested"])
+            req_t4_fallback = bool(row["allow_t4_fallback"])
+            allowed_gpus = parse_gpu_candidates(req_gpu, allow_t4_fallback=req_t4_fallback)
+
+            if session is not None and (session.closed or session.gpu_used not in allowed_gpus):
+                self._runner.close_session(session, on_log=_append_log)
+                session = None
+
+            if session is None:
+                self._update_job(
+                    job_id,
+                    status="provisioning",
+                    started_at=utc_now_iso(),
+                    progress_percent=2.0,
+                    stage_message=f"Provisioning Colab {req_gpu} GPU...",
+                )
+                session = self._runner.open_session(
+                    gpu=req_gpu,
+                    allow_t4_fallback=req_t4_fallback,
+                    on_status=_on_status,
+                    on_log=_append_log,
+                    cancel_event=cancel_event,
+                )
+            else:
+                self._update_job(
+                    job_id,
+                    status="uploading",
+                    started_at=utc_now_iso(),
+                    gpu_used=session.gpu_used,
+                    progress_percent=6.0,
+                    stage_message=f"Reusing warm Colab {session.gpu_used} session...",
+                )
+                _append_log(
+                    f"[colab] Reusing warm Colab {session.gpu_used} session '{session.session_name}'"
+                )
 
             eff_mode = normalize_colorize_mode(
                 str(row["colorize_mode"]) if "colorize_mode" in row.keys() else "style"
@@ -525,11 +591,10 @@ class ColabJobManager:
             if out_path.exists():
                 out_path = out_dir / f"{safe_stem} [Colorized - {mode_tag}]-{uuid.uuid4().hex[:6]}.cbz"
 
-            result = self._runner.colorize_comic(
+            result = self._runner.run_in_session(
+                session,
                 input_path=source_path,
                 output_path=out_path,
-                gpu=str(row["gpu_requested"]),
-                allow_t4_fallback=bool(row["allow_t4_fallback"]),
                 colorize_mode=eff_mode,
                 on_status=_on_status,
                 on_progress=_on_progress,
@@ -555,6 +620,11 @@ class ColabJobManager:
                 ).fetchone()
             output_title = str(out_book["title"]) if out_book else out_path.stem
 
+            # Close Colab VM immediately if no further jobs are waiting in the queue
+            if not self._has_queued_jobs(exclude_job_id=job_id) or self._stop_event.is_set():
+                self._runner.close_session(session, on_log=_append_log)
+                session = None
+
             done_msg = (
                 f"Colorized on {result.gpu_used} "
                 f"({max(0, result.total_pages - result.skipped_color_pages)} B&W colorized, "
@@ -576,7 +646,11 @@ class ColabJobManager:
                 finished_at=utc_now_iso(),
                 seen_at=None,
             )
+            return session
         except ColabCancelledError:
+            if session is not None:
+                self._runner.close_session(session, on_log=_append_log)
+                session = None
             self._update_job(
                 job_id,
                 status="cancelled",
@@ -584,8 +658,12 @@ class ColabJobManager:
                 finished_at=utc_now_iso(),
                 seen_at=utc_now_iso(),
             )
+            return None
         except Exception as exc:
             _LOG.warning("Colab job %s failed: %s", job_id, exc)
+            if session is not None:
+                self._runner.close_session(session, on_log=_append_log)
+                session = None
             self._update_job(
                 job_id,
                 status="failed",
@@ -594,6 +672,7 @@ class ColabJobManager:
                 finished_at=utc_now_iso(),
                 seen_at=None,
             )
+            return None
         finally:
             with self._lock:
                 self._cancel_events.pop(job_id, None)
