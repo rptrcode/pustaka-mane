@@ -652,7 +652,12 @@ export function ComicsView({
                       <span>
                         {book.status === "finished"
                           ? t(lang, "statusFinished")
-                          : `${Math.round(book.progress_percent)}%`}
+                          : book.page_count > 0 && book.progress_percent > 0
+                            ? `p.${Math.min(
+                                book.page_count,
+                                Math.max(1, Number.parseInt(book.locator_value, 10) || 1),
+                              )}/${book.page_count} · ${Math.round(book.progress_percent)}%`
+                            : `${Math.round(book.progress_percent)}%`}
                       </span>
                     </div>
                     <div className="progress-track">

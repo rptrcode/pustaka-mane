@@ -53,9 +53,13 @@ export function ComicReader({
   onSaveProgress,
   onBack,
 }: ComicReaderProps) {
-  const initialIndex = Math.max(0, (Number.parseInt(book.locator_value, 10) || 1) - 1);
+  const parseInitialIndex = (locatorValue: string | null | undefined) =>
+    Math.max(0, (Number.parseInt(locatorValue || "1", 10) || 1) - 1);
+
   const [pages, setPages] = useState<ComicPageInfo[]>([]);
-  const [currentIndex, setCurrentIndex] = useState<number>(initialIndex);
+  const [currentIndex, setCurrentIndex] = useState<number>(() =>
+    parseInitialIndex(book.locator_value),
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
@@ -66,22 +70,44 @@ export function ComicReader({
   });
 
   const saveTimerRef = useRef<number | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const webtoonRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const scrolledToInitialRef = useRef(false);
+  const programmaticScrollUntilRef = useRef<number>(0);
+  const dirtyRef = useRef(false);
+  const latestProgressRef = useRef<{ page: number; pct: number } | null>(null);
+  const onSaveProgressRef = useRef(onSaveProgress);
+  onSaveProgressRef.current = onSaveProgress;
+
+  const flushProgress = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (dirtyRef.current && latestProgressRef.current) {
+      dirtyRef.current = false;
+      onSaveProgressRef.current(latestProgressRef.current.page, latestProgressRef.current.pct);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
+    const savedStartIdx = parseInitialIndex(book.locator_value);
     setLoading(true);
     setError(null);
+    setPages([]);
+    setCurrentIndex(savedStartIdx);
     scrolledToInitialRef.current = false;
+    dirtyRef.current = false;
+    latestProgressRef.current = null;
 
     void (async () => {
       try {
         const manifest = await api.getComicPages(book.id);
         if (cancelled) return;
         setPages(manifest.pages);
-        setCurrentIndex((idx) =>
-          manifest.page_count > 0 ? Math.min(idx, manifest.page_count - 1) : 0,
+        setCurrentIndex(
+          manifest.page_count > 0 ? Math.min(savedStartIdx, manifest.page_count - 1) : 0,
         );
         setLoading(false);
       } catch (err) {
@@ -94,11 +120,23 @@ export function ComicReader({
 
     return () => {
       cancelled = true;
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-      }
+      flushProgress();
     };
-  }, [book.id]);
+  }, [book.id, book.locator_value, flushProgress]);
+
+  // Flush unsaved progress if the browser tab is hidden or navigated away
+  useEffect(() => {
+    const handleHide = () => flushProgress();
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") flushProgress();
+    };
+    window.addEventListener("pagehide", handleHide);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("pagehide", handleHide);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [flushProgress]);
 
   // Prefetch next 3 pages in background for instant turns
   useEffect(() => {
@@ -112,26 +150,38 @@ export function ComicReader({
     }
   }, [pages, currentIndex]);
 
-  // Persist reading progress (1-based page number)
+  const isDoubleWithSecond =
+    settings.comic_layout === "double" && pages.length > 0 && currentIndex + 1 < pages.length;
+  const visibleEndPage =
+    pages.length > 0 ? Math.min(pages.length, currentIndex + (isDoubleWithSecond ? 2 : 1)) : 0;
+
+  // Persist reading progress (1-based page number) with debounce + flush on exit
   useEffect(() => {
-    if (pages.length === 0) return;
+    if (pages.length === 0 || loading) return;
     const pageNum = currentIndex + 1;
-    const pct = Math.round(((pageNum / pages.length) * 100) * 10) / 10;
+    const pct = Math.round(((visibleEndPage / pages.length) * 100) * 10) / 10;
+    latestProgressRef.current = { page: pageNum, pct };
+    if (!dirtyRef.current) return;
+
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
     saveTimerRef.current = window.setTimeout(() => {
-      onSaveProgress(pageNum, pct);
-    }, 500);
-  }, [currentIndex, pages.length, onSaveProgress]);
+      saveTimerRef.current = null;
+      dirtyRef.current = false;
+      onSaveProgressRef.current(pageNum, pct);
+    }, 400);
+  }, [currentIndex, visibleEndPage, pages.length, loading]);
 
   const stepSize = settings.comic_layout === "double" ? 2 : 1;
 
   const goForward = useCallback(() => {
+    dirtyRef.current = true;
     setCurrentIndex((idx) => Math.min(Math.max(0, pages.length - 1), idx + stepSize));
   }, [pages.length, stepSize]);
 
   const goBackward = useCallback(() => {
+    dirtyRef.current = true;
     setCurrentIndex((idx) => Math.max(0, idx - stepSize));
   }, [stepSize]);
 
@@ -154,35 +204,69 @@ export function ComicReader({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [settings.comic_layout, settings.comic_direction, goForward, goBackward]);
 
-  // Webtoon scroll tracking & initial jump
+  // Webtoon scroll tracking & initial jump (accurate for any page height, including tall mobile pages)
   useEffect(() => {
-    if (settings.comic_layout !== "webtoon" || pages.length === 0) return;
+    if (settings.comic_layout !== "webtoon" || pages.length === 0 || loading) return;
+    const stage = stageRef.current;
+    if (!stage) return;
 
     if (!scrolledToInitialRef.current && currentIndex > 0) {
       scrolledToInitialRef.current = true;
+      programmaticScrollUntilRef.current = Date.now() + 600;
       const el = webtoonRefs.current.get(currentIndex);
       if (el) {
         el.scrollIntoView({ behavior: "instant", block: "start" });
       }
     }
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            const idx = Number((entry.target as HTMLElement).dataset.pageIndex);
-            if (!Number.isNaN(idx)) {
-              setCurrentIndex(idx);
-            }
-          }
-        }
-      },
-      { threshold: 0.45 },
-    );
+    let rafId: number | null = null;
+    const updateActivePageFromScroll = () => {
+      rafId = null;
+      if (Date.now() < programmaticScrollUntilRef.current) return;
+      const stageRect = stage.getBoundingClientRect();
+      // Reading focus line: 35% down from top of the scroll viewport
+      const focusY = stageRect.top + stageRect.height * 0.35;
+      let bestIdx = 0;
+      let bestDist = Number.POSITIVE_INFINITY;
 
-    webtoonRefs.current.forEach((node) => observer.observe(node));
-    return () => observer.disconnect();
-  }, [settings.comic_layout, pages.length]);
+      for (let i = 0; i < pages.length; i++) {
+        const node = webtoonRefs.current.get(i);
+        if (!node) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.height <= 0) continue;
+        if (rect.top <= focusY && rect.bottom >= focusY) {
+          bestIdx = i;
+          bestDist = 0;
+          break;
+        }
+        const dist = rect.top > focusY ? rect.top - focusY : focusY - rect.bottom;
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+
+      setCurrentIndex((prev) => {
+        if (prev !== bestIdx) {
+          dirtyRef.current = true;
+          return bestIdx;
+        }
+        return prev;
+      });
+    };
+
+    const onScroll = () => {
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(updateActivePageFromScroll);
+      }
+    };
+
+    stage.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      stage.removeEventListener("scroll", onScroll);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [settings.comic_layout, pages.length, loading]);
 
   const displayedPages: ComicPageInfo[] = (() => {
     if (pages.length === 0) return [];
@@ -196,7 +280,19 @@ export function ComicReader({
     return [pages[currentIndex]];
   })();
 
-  const percent = pages.length > 0 ? Math.round(((currentIndex + 1) / pages.length) * 100) : 0;
+  const percent = pages.length > 0 ? Math.round((visibleEndPage / pages.length) * 100) : 0;
+  const pageRangeShort =
+    pages.length === 0
+      ? "—"
+      : isDoubleWithSecond
+        ? `${currentIndex + 1}–${visibleEndPage} / ${pages.length}`
+        : `${currentIndex + 1} / ${pages.length}`;
+  const pageRangeLabel =
+    pages.length === 0
+      ? "Loading pages…"
+      : isDoubleWithSecond
+        ? `Pages ${currentIndex + 1}–${visibleEndPage} of ${pages.length} (${percent}%)`
+        : `Page ${currentIndex + 1} of ${pages.length} (${percent}%)`;
 
   return (
     <div className="foliate-shell">
@@ -213,6 +309,7 @@ export function ComicReader({
             type="button"
             className="btn"
             onClick={() => {
+              flushProgress();
               void exitFullscreen();
               onBack();
             }}
@@ -233,7 +330,7 @@ export function ComicReader({
 
         <div className="nav-actions">
           <span style={{ fontSize: "0.85rem", color: "var(--text-muted)" }}>
-            {pages.length > 0 ? `${currentIndex + 1} / ${pages.length}` : "—"}
+            {pageRangeShort}
           </span>
           <button
             type="button"
@@ -257,6 +354,7 @@ export function ComicReader({
 
       <div className="foliate-main">
         <div
+          ref={stageRef}
           className={`comic-stage comic-layout-${settings.comic_layout} comic-fit-${settings.comic_fit}`}
         >
           {loading && <div className="foliate-overlay">Opening comic archive…</div>}
@@ -452,7 +550,7 @@ export function ComicReader({
 
         <div className="foliate-scrubber">
           <div className="foliate-chapter-label">
-            Page {currentIndex + 1} of {pages.length || "?"} ({percent}%)
+            {pageRangeLabel}
           </div>
           <input
             type="range"
@@ -462,8 +560,10 @@ export function ComicReader({
             value={currentIndex}
             onChange={(e) => {
               const idx = Number(e.target.value);
+              dirtyRef.current = true;
               setCurrentIndex(idx);
               if (settings.comic_layout === "webtoon") {
+                programmaticScrollUntilRef.current = Date.now() + 600;
                 webtoonRefs.current.get(idx)?.scrollIntoView({ behavior: "smooth", block: "start" });
               }
             }}

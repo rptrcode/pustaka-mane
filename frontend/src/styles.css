@@ -1280,6 +1280,7 @@ select {
 
 .comic-webtoon-page {
   width: 100%;
+  min-height: 55vh;
 }
 
 .comic-webtoon-page img {
