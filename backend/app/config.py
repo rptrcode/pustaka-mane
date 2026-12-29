@@ -45,7 +45,7 @@ class ScannerConfig(BaseModel):
 class ColabConfig(BaseModel):
     enabled: bool = True
     cli_binary: str = "colab"
-    default_gpu: str = "L4"
+    default_gpu: str = "T4"
     allow_t4_fallback: bool = False
     provision_retries: int = 5
     provision_retry_wait_sec: int = 60

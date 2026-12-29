@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { COLORIZE_MODE_OPTIONS, getColorizeModeMeta } from "../colorizeModes";
+import { groupComicEditions, type ComicEditionGroup } from "../comicEditions";
 import { t } from "../i18n";
 import type {
   AppSettings,
   BookSummary,
   ColorizeMode,
+  ColabGpuMode,
   ReadingStatus,
 } from "../types";
 
@@ -24,21 +26,29 @@ interface ComicsViewProps {
   onUploadedOnlyChange: (next: boolean) => void;
   onToggleView: () => void;
   onOpenBook: (book: BookSummary) => void;
-  onOpenBookById: (bookId: string) => Promise<void>;
   onUploadFiles: (files: FileList | File[]) => Promise<void>;
-  onColorizeBook: (book: BookSummary, mode?: ColorizeMode) => Promise<void>;
+  onColorizeBook: (book: BookSummary, mode?: ColorizeMode, gpu?: ColabGpuMode) => Promise<void>;
+  onColorizeSeries: (bookIds: string[], mode: ColorizeMode, gpu: ColabGpuMode) => Promise<void>;
   colabAvailable: boolean;
   colorizeMode: ColorizeMode;
+  gpuMode: ColabGpuMode;
   skipExistingUploads: boolean;
   onOpenColab: () => void;
   onScan: () => Promise<void>;
   onDeleteBook: (book: BookSummary) => Promise<void>;
+  onDeleteBooks: (books: BookSummary[]) => Promise<void>;
 }
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatConversionCompletion(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "Conversion completion time unavailable";
+  return `Conversion completed ${date.toLocaleString()}`;
 }
 
 export function ComicsView({
@@ -57,48 +67,76 @@ export function ComicsView({
   onUploadedOnlyChange,
   onToggleView,
   onOpenBook,
-  onOpenBookById,
   onUploadFiles,
   onColorizeBook,
+  onColorizeSeries,
   colabAvailable,
   colorizeMode,
+  gpuMode,
   skipExistingUploads,
   onOpenColab,
   onScan,
   onDeleteBook,
+  onDeleteBooks,
 }: ComicsViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reencodeOpenId, setReencodeOpenId] = useState<string | null>(null);
   const [reencodeSelectedMode, setReencodeSelectedMode] = useState<ColorizeMode>(colorizeMode);
+  const [reencodeSelectedGpu, setReencodeSelectedGpu] = useState<ColabGpuMode>(gpuMode);
+  const [seriesColorizeOpen, setSeriesColorizeOpen] = useState(false);
+  const [seriesColorizeBusy, setSeriesColorizeBusy] = useState(false);
+  const [seriesSelectedMode, setSeriesSelectedMode] = useState<ColorizeMode>(colorizeMode);
+  const [seriesSelectedGpu, setSeriesSelectedGpu] = useState<ColabGpuMode>(gpuMode);
   const [colorFilter, setColorFilter] = useState<"all" | "unprocessed" | "colorized" | "originals">("all");
   const [groupMode, setGroupMode] = useState<"series" | "volumes">("series");
   const [selectedSeriesKey, setSelectedSeriesKey] = useState<string | null>(null);
+  const [selectedEditionKey, setSelectedEditionKey] = useState<string | null>(null);
   const lang = settings.ui_language ?? "kn";
 
-  const filteredComics = useMemo(
+  const editionGroups = useMemo(() => groupComicEditions(comics), [comics]);
+  const visibleGroups = useMemo(
     () =>
-      comics.filter((book) => {
+      editionGroups.filter(({ book, editions }) => {
+        const query = searchQuery.trim().toLocaleLowerCase();
+        const matchesBookFilters = editions.some((edition) =>
+          (!query || [edition.title, edition.author, edition.description, edition.series_name]
+            .some((value) => value.toLocaleLowerCase().includes(query))) &&
+          (!statusFilter || edition.status === statusFilter) &&
+          (!uploadedOnly || edition.source_type === "uploaded") &&
+          (!formatFilter || formatFilter === "comic" || edition.format === formatFilter) &&
+          (colorFilter !== "colorized" || edition.colorize_mode !== null) &&
+          (colorFilter !== "originals" || edition.colorize_mode === null),
+        );
+        if (!matchesBookFilters) return false;
         if (colorFilter === "unprocessed") {
-          return book.colorize_mode === null && book.encoded_styles.length === 0;
-        }
-        if (colorFilter === "colorized") {
-          return book.colorize_mode !== null;
-        }
-        if (colorFilter === "originals") {
-          return book.colorize_mode === null;
+          return book.colorize_mode === null && editions.length === 1 &&
+            book.encoded_styles.length === 0;
         }
         return true;
       }),
-    [comics, colorFilter],
+    [editionGroups, colorFilter, searchQuery, statusFilter, uploadedOnly, formatFilter],
   );
+
+  const selectedEditionGroup =
+    editionGroups.find((group) => group.key === selectedEditionKey) ?? null;
+  const groupsByBookId = new Map(visibleGroups.map((group) => [group.book.id, group]));
+
+  function openGroup(group: ComicEditionGroup) {
+    if (group.editions.length === 1) {
+      onOpenBook(group.book);
+    } else {
+      setSelectedEditionKey(group.key);
+    }
+  }
 
   const { seriesCollections, standaloneComics } = useMemo(() => {
     const bySeries = new Map<string, { key: string; name: string; items: BookSummary[] }>();
     const noSeries: BookSummary[] = [];
 
-    for (const book of filteredComics) {
+    for (const group of visibleGroups) {
+      const book = group.book;
       const sName = (book.series_name || "").trim();
       if (!sName) {
         noSeries.push(book);
@@ -137,11 +175,18 @@ export function ComicsView({
         return a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" });
       });
       const coverBook = sorted.find((b) => b.has_cover && b.cover_url);
-      const finishedCount = sorted.filter((b) => b.status === "finished").length;
-      const colorizedCount = sorted.filter((b) => b.colorize_mode !== null).length;
+      const finishedCount = sorted.filter((b) =>
+        groupsByBookId.get(b.id)?.editions.some((edition) => edition.status === "finished"),
+      ).length;
+      const colorizedCount = sorted.filter((b) =>
+        groupsByBookId.get(b.id)?.editions.some((edition) => edition.colorize_mode !== null),
+      ).length;
       const avgProgress = Math.round(
-        sorted.reduce((sum, b) => sum + (b.status === "finished" ? 100 : b.progress_percent), 0) /
-          sorted.length,
+        sorted.reduce((sum, b) => {
+          const editions = groupsByBookId.get(b.id)?.editions ?? [b];
+          return sum + Math.max(...editions.map((edition) =>
+            edition.status === "finished" ? 100 : edition.progress_percent));
+        }, 0) / sorted.length,
       );
       const continueBook =
         sorted.find((b) => b.status === "reading") ??
@@ -162,8 +207,10 @@ export function ComicsView({
 
     collections.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
     return { seriesCollections: collections, standaloneComics: singles };
-  }, [filteredComics]);
+  }, [visibleGroups]);
 
+  const [deleteStyleBusy, setDeleteStyleBusy] = useState(false);
+  const [deleteSeriesStyle, setDeleteSeriesStyle] = useState<ColorizeMode>("style");
   const activeSeries = useMemo(
     () =>
       selectedSeriesKey
@@ -171,6 +218,54 @@ export function ComicsView({
         : null,
     [selectedSeriesKey, seriesCollections],
   );
+  const availableDeleteStyles = activeSeries
+    ? (["fast", "balanced", "rich", "style"] as ColorizeMode[]).filter((mode) =>
+        activeSeries.items.some((book) =>
+          groupsByBookId.get(book.id)?.editions.some((edition) => edition.colorize_mode === mode),
+        ),
+      )
+    : [];
+  useEffect(() => {
+    if (availableDeleteStyles.length > 0 && !availableDeleteStyles.includes(deleteSeriesStyle)) {
+      setDeleteSeriesStyle(availableDeleteStyles[0]);
+    }
+  }, [activeSeries?.key, availableDeleteStyles.join("|"), deleteSeriesStyle]);
+  const seriesTargetCount = activeSeries?.items.filter(
+    (book) => book.colorize_mode === null &&
+      !groupsByBookId.get(book.id)?.editions.some(
+        (edition) => edition.colorize_mode === seriesSelectedMode,
+      ),
+  ).length ?? 0;
+  async function handleDeleteSeriesStyle(series: (typeof seriesCollections)[number], mode: ColorizeMode) {
+    const seriesBookIds = new Set(series.items.flatMap((book) =>
+      [book.id, ...(groupsByBookId.get(book.id)?.editions.map((edition) => edition.id) ?? [])],
+    ));
+    const editionIds = comics.filter((edition) => {
+      const matchingStyle = edition.colorize_mode === mode ||
+        edition.title.match(/\[Colorized[\s-]*(Fast|Balanced|Rich|Style)?\]/i)?.[1]?.toLowerCase() === mode;
+      if (!matchingStyle) return false;
+      if (seriesBookIds.has(edition.id)) return true;
+      if (edition.source_book_id && seriesBookIds.has(edition.source_book_id)) return true;
+      return series.items.some((book) => {
+        const source = groupsByBookId.get(book.id)?.editions.find((item) => item.id === book.id) ?? book;
+        const normalize = (title: string) => title
+          .replace(/\[Colorized[\s-]*(?:Fast|Balanced|Rich|Style)?\]/ig, "")
+          .replace(/\s+/g, " ").trim().toLocaleLowerCase();
+        return normalize(source.title) === normalize(edition.title);
+      });
+    }).map((edition) => edition.id);
+    if (editionIds.length === 0) return;
+    const styleName = getColorizeModeMeta(mode).label;
+    if (!window.confirm(
+      `Remove ${editionIds.length} ${styleName} file${editionIds.length === 1 ? "" : "s"} from ${series.name}? Uploaded files will be deleted. Scanned files will only be removed from the index.`,
+    )) return;
+    setDeleteStyleBusy(true);
+    try {
+      await onDeleteBooks(comics.filter((edition) => editionIds.includes(edition.id)));
+    } finally {
+      setDeleteStyleBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (selectedSeriesKey && !activeSeries) {
@@ -178,17 +273,31 @@ export function ComicsView({
     }
   }, [selectedSeriesKey, activeSeries]);
 
-  async function handleColorizeSeries(items: BookSummary[]) {
+  useEffect(() => {
+    if (!selectedEditionKey) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelectedEditionKey(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [selectedEditionKey]);
+
+  async function handleColorizeSeries(items: BookSummary[], mode: ColorizeMode, gpu: ColabGpuMode) {
     const targets = items.filter(
-      (b) =>
-        b.colorize_mode === null && !b.encoded_styles.some((v) => v.mode === colorizeMode),
+      (book) =>
+        book.colorize_mode === null &&
+        !groupsByBookId.get(book.id)?.editions.some(
+          (edition) => edition.colorize_mode === mode,
+        ),
     );
-    for (const book of targets) {
-      await onColorizeBook(book, colorizeMode);
+    setSeriesColorizeBusy(true);
+    try {
+      await onColorizeSeries(targets.map((book) => book.id), mode, gpu);
+      setSeriesColorizeOpen(false);
+    } finally {
+      setSeriesColorizeBusy(false);
     }
   }
-
-  const activeRichness = getColorizeModeMeta(colorizeMode);
 
   const statusOptions: { value: ReadingStatus | ""; label: string }[] = [
     { value: "", label: t(lang, "statusAll") },
@@ -374,7 +483,7 @@ export function ComicsView({
 
       {loading ? (
         <div className="empty-state">Loading comics &amp; manga...</div>
-      ) : filteredComics.length === 0 ? (
+      ) : visibleGroups.length === 0 ? (
         <div className="empty-state">
           <p style={{ fontSize: "1.05rem", marginBottom: "0.4rem" }}>
             {comics.length > 0 ? "No comics match the active filter." : "No comics or manga found yet."}
@@ -431,22 +540,80 @@ export function ComicsView({
                 >
                   Continue
                 </button>
-                {colabAvailable &&
-                  activeSeries.items.some(
-                    (b) =>
-                      b.colorize_mode === null &&
-                      !b.encoded_styles.some((v) => v.mode === colorizeMode),
-                  ) && (
+                {colabAvailable && activeSeries.items.some((book) => book.colorize_mode === null) && (
                     <button
                       type="button"
                       className="btn"
                       style={{ padding: "0.3rem 0.65rem", fontSize: "0.8rem" }}
-                      onClick={() => void handleColorizeSeries(activeSeries.items)}
+                      onClick={() => {
+                        setSeriesSelectedMode(colorizeMode);
+                        setSeriesSelectedGpu(gpuMode);
+                        setSeriesColorizeOpen((open) => !open);
+                      }}
                     >
-                      Colorize Series ({activeRichness.shortLabel})
+                      Colorize Series
                     </button>
                   )}
+                {availableDeleteStyles.length > 0 && (
+                    <>
+                      <select
+                        className="btn"
+                        aria-label="Colorization style to delete"
+                        value={deleteSeriesStyle}
+                        onChange={(event) => setDeleteSeriesStyle(event.target.value as ColorizeMode)}
+                        disabled={deleteStyleBusy}
+                      >
+                        {availableDeleteStyles.map((mode) => (
+                            <option key={mode} value={mode}>{getColorizeModeMeta(mode).label}</option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={deleteStyleBusy}
+                        onClick={() => void handleDeleteSeriesStyle(activeSeries, deleteSeriesStyle)}
+                      >
+                        {deleteStyleBusy ? "Removing…" : "Remove style files"}
+                      </button>
+                    </>
+                  )}
               </div>
+              {seriesColorizeOpen && (
+                <form
+                  className="colab-inline-form"
+                  style={{ width: "100%" }}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void handleColorizeSeries(activeSeries.items, seriesSelectedMode, seriesSelectedGpu);
+                  }}
+                >
+                  <select
+                    className="btn colab-select"
+                    aria-label="Series colorization style"
+                    value={seriesSelectedMode}
+                    onChange={(event) => setSeriesSelectedMode(event.target.value as ColorizeMode)}
+                    disabled={seriesColorizeBusy}
+                  >
+                    {COLORIZE_MODE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                  <select
+                    className="btn colab-select"
+                    aria-label="Series GPU policy"
+                    value={seriesSelectedGpu}
+                    onChange={(event) => setSeriesSelectedGpu(event.target.value as ColabGpuMode)}
+                    disabled={seriesColorizeBusy}
+                  >
+                    <option value="t4_only">T4 direct</option>
+                    <option value="l4_only">L4 only</option>
+                    <option value="l4_t4">L4 → T4 fallback</option>
+                  </select>
+                  <button type="submit" className="btn btn-primary" disabled={seriesColorizeBusy || seriesTargetCount === 0}>
+                    {seriesColorizeBusy ? "Queuing…" : `Queue ${seriesTargetCount} missing volume${seriesTargetCount === 1 ? "" : "s"}`}
+                  </button>
+                </form>
+              )}
             </div>
           )}
 
@@ -550,22 +717,32 @@ export function ComicsView({
                 ? activeSeries.items
                 : groupMode === "series"
                   ? standaloneComics
-                  : filteredComics
+                  : visibleGroups.map((group) => group.book)
               ).map((book) => {
-            const encodedModes = new Set(book.encoded_styles.map((v) => v.mode));
+            const editionGroup = groupsByBookId.get(book.id);
+            const groupFinished = (editionGroup?.editions ?? [book]).some(
+              (edition) => edition.status === "finished",
+            );
+            const groupProgress = Math.max(
+              ...(editionGroup?.editions ?? [book]).map((edition) =>
+                edition.status === "finished" ? 100 : edition.progress_percent),
+            );
+            const encodedModes = new Set(
+              editionGroup?.editions.map((edition) => edition.colorize_mode).filter((mode) => mode !== null) ?? [],
+            );
             const isReencodeOpen = reencodeOpenId === book.id;
 
             return (
               <article
                 key={book.id}
                 className={`book-card ${settings.library_view === "list" ? "book-card-list" : ""}`}
-                onClick={() => onOpenBook(book)}
+                onClick={() => editionGroup && openGroup(editionGroup)}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    onOpenBook(book);
+                    if (editionGroup) openGroup(editionGroup);
                   }
                 }}
               >
@@ -582,6 +759,9 @@ export function ComicsView({
                       <span className="badge">{book.format}</span>
                       <span className="book-cover-placeholder-title">{book.title}</span>
                     </div>
+                  )}
+                  {editionGroup && editionGroup.editions.length > 1 && (
+                    <span className="series-count-pill">{editionGroup.editions.length} editions</span>
                   )}
                 </div>
 
@@ -608,30 +788,21 @@ export function ComicsView({
                       </p>
                     )}
 
-                    <div
-                      className="encoded-styles-row"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {book.encoded_styles.length > 0 ? (
-                        <>
-                          <span className="encoded-styles-label">Encoded:</span>
-                          {book.encoded_styles.map((variant) => (
-                            <button
-                              key={`${book.id}-${variant.mode}`}
-                              type="button"
-                              className={`style-chip style-chip-${variant.mode} ${
-                                variant.book_id === book.id ? "style-chip-current" : ""
-                              }`}
-                              title={`Open ${variant.title} (${getColorizeModeMeta(variant.mode).label})`}
-                              onClick={() => void onOpenBookById(variant.book_id)}
-                            >
-                              {getColorizeModeMeta(variant.mode).shortLabel}
-                            </button>
-                          ))}
-                        </>
-                      ) : (
-                        <span className="encoded-styles-label">Original (not yet colorized)</span>
-                      )}
+                    <div className="comic-editions">
+                      <span className="encoded-styles-label">Editions</span>
+                      <div className="comic-editions-list">
+                      {(editionGroup?.editions ?? [book]).map((edition) => (
+                        <span
+                          key={edition.id}
+                          className={`style-chip ${edition.colorize_mode ? `style-chip-${edition.colorize_mode}` : ""}`}
+                          title={edition.filename}
+                        >
+                          {edition.colorize_mode
+                            ? getColorizeModeMeta(edition.colorize_mode).label
+                            : "Original"}
+                        </span>
+                      ))}
+                      </div>
                     </div>
                   </div>
 
@@ -643,20 +814,21 @@ export function ComicsView({
                           : formatFileSize(book.file_size)}
                       </span>
                       <span>
-                        {book.status === "finished"
+                        {groupFinished
                           ? t(lang, "statusFinished")
-                          : book.page_count > 0 && book.progress_percent > 0
+                          : book.page_count > 0 && book.progress_percent > 0 &&
+                              editionGroup?.editions.length === 1
                             ? `p.${Math.min(
                                 book.page_count,
                                 Math.max(1, Number.parseInt(book.locator_value, 10) || 1),
-                              )}/${book.page_count} · ${Math.round(book.progress_percent)}%`
-                            : `${Math.round(book.progress_percent)}%`}
+                              )}/${book.page_count} · ${Math.round(groupProgress)}%`
+                            : `${Math.round(groupProgress)}%`}
                       </span>
                     </div>
                     <div className="progress-track">
                       <div
                         className="progress-fill"
-                        style={{ width: `${Math.min(100, Math.max(0, book.progress_percent))}%` }}
+                        style={{ width: `${Math.min(100, Math.max(0, groupProgress))}%` }}
                       />
                     </div>
 
@@ -667,7 +839,7 @@ export function ComicsView({
                         onSubmit={(e) => {
                           e.preventDefault();
                           setReencodeOpenId(null);
-                          void onColorizeBook(book, reencodeSelectedMode);
+                          void onColorizeBook(book, reencodeSelectedMode, reencodeSelectedGpu);
                         }}
                       >
                         <select
@@ -683,6 +855,16 @@ export function ComicsView({
                               {encodedModes.has(opt.value) ? `✓ ${opt.label}` : opt.label} ({opt.speed})
                             </option>
                           ))}
+                        </select>
+                        <select
+                          className="btn colab-select"
+                          aria-label="GPU policy"
+                          value={reencodeSelectedGpu}
+                          onChange={(e) => setReencodeSelectedGpu(e.target.value as ColabGpuMode)}
+                        >
+                          <option value="t4_only">T4 direct</option>
+                          <option value="l4_only">L4 only</option>
+                          <option value="l4_t4">L4 → T4 fallback</option>
                         </select>
                         <div className="colab-inline-form-actions">
                           <button type="submit" className="btn btn-primary">
@@ -718,10 +900,11 @@ export function ComicsView({
                             onClick={(e) => {
                               e.stopPropagation();
                               setReencodeSelectedMode(colorizeMode);
+                              setReencodeSelectedGpu(gpuMode);
                               setReencodeOpenId((cur) => (cur === book.id ? null : book.id));
                             }}
                           >
-                            {book.encoded_styles.length > 0 ? "Re-encode" : t(lang, "colorizeBtn")}
+                            {encodedModes.size > 0 ? "Re-encode" : t(lang, "colorizeBtn")}
                           </button>
                         )}
                         <button
@@ -751,6 +934,77 @@ export function ComicsView({
             </div>
           )}
         </>
+      )}
+      {selectedEditionGroup && (
+        <div className="edition-picker-backdrop" onClick={() => setSelectedEditionKey(null)}>
+          <section
+            className="edition-picker"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Choose an edition of ${selectedEditionGroup.book.title}`}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="edition-picker-header">
+              <div>
+                <h2>{selectedEditionGroup.book.title}</h2>
+                <p>Choose the edition you want to read</p>
+              </div>
+              <button type="button" className="btn" autoFocus onClick={() => setSelectedEditionKey(null)}>
+                Close
+              </button>
+            </div>
+            <div className="edition-picker-list">
+              {selectedEditionGroup.editions.map((edition) => (
+                <div className="edition-picker-option" key={edition.id}>
+                  <button
+                    type="button"
+                    className="edition-picker-open"
+                    onClick={() => {
+                      setSelectedEditionKey(null);
+                      onOpenBook(edition);
+                    }}
+                  >
+                    {edition.has_cover && edition.cover_url && (
+                      <img src={edition.cover_url} alt="" loading="lazy" />
+                    )}
+                    <span>
+                      <strong>
+                        {edition.colorize_mode
+                          ? getColorizeModeMeta(edition.colorize_mode).label
+                          : "Original"}
+                      </strong>
+                      <small>{edition.filename}</small>
+                      <small>
+                        {edition.page_count} pages · {formatFileSize(edition.file_size)} ·{" "}
+                        {Math.round(edition.progress_percent)}% read
+                      </small>
+                      {edition.conversion_completed_at && (
+                        <small>{formatConversionCompletion(edition.conversion_completed_at)}</small>
+                      )}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    aria-label={`Remove ${edition.filename}`}
+                    onClick={() => {
+                      const promptText =
+                        edition.source_type === "uploaded"
+                          ? `Delete uploaded file "${edition.filename}"?`
+                          : `Remove "${edition.filename}" from the library index? (Original file on disk will NOT be deleted.)`;
+                      if (window.confirm(promptText)) {
+                        setSelectedEditionKey(null);
+                        void onDeleteBook(edition);
+                      }
+                    }}
+                  >
+                    {t(lang, "removeBtn")}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
       )}
     </main>
   );

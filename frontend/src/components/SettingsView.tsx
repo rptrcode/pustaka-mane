@@ -4,6 +4,7 @@ import type {
   ComicDirection,
   ComicFit,
   ComicLayout,
+  CompletionSound,
   FontFamily,
   HealthResponse,
   LibraryViewMode,
@@ -27,6 +28,34 @@ const LANGUAGES: { value: UiLanguage; label: string }[] = [
 
 export function SettingsView({ settings, health, onChange, onBack }: SettingsViewProps) {
   const lang = settings.ui_language ?? "kn";
+  const sounds: { value: CompletionSound; label: string }[] = [
+    { value: "off", label: "Off" },
+    { value: "soft", label: "Soft beep" },
+    { value: "bright", label: "Bright beep" },
+    { value: "chime", label: "Three-note chime" },
+    { value: "double", label: "Double beep" },
+  ];
+
+  function previewSound(sound: CompletionSound) {
+    if (sound === "off") return;
+    const context = new AudioContext();
+    const pattern = sound === "soft" ? [[0, 520]] : sound === "bright" ? [[0, 1040]] :
+      sound === "double" ? [[0, 820], [0.22, 820]] : [[0, 660], [0.13, 880], [0.26, 1100]];
+    for (const [offset, frequency] of pattern) {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const start = context.currentTime + offset;
+      oscillator.frequency.value = frequency;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.1, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.12);
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start(start);
+      oscillator.stop(start + 0.13);
+    }
+    window.setTimeout(() => void context.close(), 700);
+  }
 
   const themes: { value: ReaderTheme; label: string }[] = [
     { value: "light", label: t(lang, "themeLight") },
@@ -105,6 +134,30 @@ export function SettingsView({ settings, health, onChange, onBack }: SettingsVie
           <p style={{ margin: "0.55rem 0 0", fontSize: "0.82rem", color: "var(--text-muted)" }}>
             {t(lang, "uiLanguageHint")}
           </p>
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <h2>Conversion notifications</h2>
+        <div className="control-group">
+          <label htmlFor="completion-sound">Sound when a conversion finishes</label>
+          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+            <select
+              id="completion-sound"
+              className="btn"
+              value={settings.completion_sound ?? "chime"}
+              onChange={(event) => {
+                const sound = event.target.value as CompletionSound;
+                onChange({ ...settings, completion_sound: sound });
+                previewSound(sound);
+              }}
+            >
+              {sounds.map((sound) => <option key={sound.value} value={sound.value}>{sound.label}</option>)}
+            </select>
+            <button type="button" className="btn" onClick={() => previewSound(settings.completion_sound ?? "chime")}>
+              Test sound
+            </button>
+          </div>
         </div>
       </div>
 

@@ -15,6 +15,7 @@ from ..extractors import resolve_collection_upload_dir
 from ..scanner import index_single_file
 from ..schemas import (
     ColabBookJobRequest,
+    ColabBookBatchRequest,
     ColabDirectoryInfo,
     ColabDirectoryJobRequest,
     ColabDirectoryJobResponse,
@@ -193,7 +194,7 @@ def process_directory_colab(
             ).fetchall()
         }
 
-    queued_jobs: list[ColabJobSummary] = []
+    pending_jobs: list[dict[str, object]] = []
     skipped_files: list[str] = []
 
     for file_path in candidates:
@@ -214,18 +215,14 @@ def process_directory_colab(
             book_row = conn.execute("SELECT title FROM books WHERE id = ?", (book_id,)).fetchone()
         source_title = str(book_row["title"]) if book_row else file_path.stem
 
-        job = request.app.state.job_manager.enqueue_job(
-            source_path=file_path,
-            source_title=source_title,
-            book_id=book_id,
-            job_type="comic_colorize",
-            gpu=payload.gpu,
-            allow_t4_fallback=payload.allow_t4_fallback,
-            colorize_mode=eff_mode,
-        )
-        queued_jobs.append(job)
+        pending_jobs.append(dict(
+            source_path=file_path, source_title=source_title, book_id=book_id,
+            job_type="comic_colorize", gpu=payload.gpu,
+            allow_t4_fallback=payload.allow_t4_fallback, colorize_mode=eff_mode,
+        ))
         already_encoded_sources.add((book_id, eff_mode))
 
+    queued_jobs = request.app.state.job_manager.enqueue_batch_jobs(pending_jobs)
     return ColabDirectoryJobResponse(
         directory=str(dir_path),
         queued_count=len(queued_jobs),
@@ -307,6 +304,40 @@ async def upload_and_process_colab(
         allow_t4_fallback=allow_t4_fallback,
         colorize_mode=colorize_mode,
     )
+
+
+@router.post("/colab/books/batch", response_model=list[ColabJobSummary], status_code=status.HTTP_201_CREATED)
+def process_book_batch_colab(payload: ColabBookBatchRequest, request: Request) -> list[ColabJobSummary]:
+    """Queue selected comic volumes together for one pipelined Colab session."""
+    _ensure_colab_ready(request)
+    pending: list[dict[str, object]] = []
+    with request.app.state.db.connect() as conn:
+        for book_id in dict.fromkeys(payload.book_ids):
+            row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail=f"Book not found: {book_id}")
+            origin = conn.execute(
+                "SELECT book_id FROM processing_jobs WHERE output_book_id = ? AND book_id IS NOT NULL "
+                "ORDER BY COALESCE(finished_at, created_at) DESC LIMIT 1", (book_id,),
+            ).fetchone()
+            if origin is not None and origin["book_id"]:
+                source = conn.execute("SELECT * FROM books WHERE id = ?", (str(origin["book_id"]),)).fetchone()
+                if source is not None:
+                    row = source
+                    book_id = str(source["id"])
+            fmt = str(row["format"]).lower()
+            if fmt not in COLORIZABLE_COMIC_FORMATS:
+                raise HTTPException(status_code=400, detail=f"Unsupported comic format: {fmt}")
+            file_path = Path(str(row["file_path"]))
+            if not file_path.is_file():
+                raise HTTPException(status_code=404, detail=f"Backing comic archive missing: {book_id}")
+            pending.append(dict(
+                source_path=file_path, source_title=str(row["title"]), book_id=book_id,
+                job_type=payload.job_type, gpu=payload.gpu,
+                allow_t4_fallback=payload.allow_t4_fallback,
+                colorize_mode=payload.colorize_mode,
+            ))
+    return request.app.state.job_manager.enqueue_batch_jobs(pending)
 
 
 @router.post(
@@ -412,6 +443,12 @@ def retry_job(
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
     return job
+
+
+@router.post("/cancel-all")
+def cancel_all_jobs(request: Request) -> dict[str, int]:
+    """Cancel all queued and active Colab jobs."""
+    return {"cancelled_count": request.app.state.job_manager.cancel_all_jobs()}
 
 
 @router.post("/{job_id}/cancel", response_model=ColabJobSummary)

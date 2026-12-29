@@ -7,6 +7,7 @@ import type {
   AppSettings,
   BookSummary,
   ColorizeMode,
+  ColabGpuMode,
   ComicDirection,
   ComicFit,
   ComicLayout,
@@ -15,11 +16,13 @@ import type {
 
 interface ComicReaderProps {
   book: BookSummary;
+  editions?: BookSummary[];
+  targetPage?: number | null;
   settings: AppSettings;
   colabAvailable?: boolean;
-  colabDefaultGpu?: string;
-  onColorizeBook?: (mode?: ColorizeMode) => void;
-  onOpenBookById?: (bookId: string) => Promise<void>;
+  gpuMode: ColabGpuMode;
+  onColorizeBook?: (mode?: ColorizeMode, gpu?: ColabGpuMode) => void;
+  onOpenBookById?: (bookId: string, targetPage?: number) => Promise<void>;
   onSettingsChange: (next: AppSettings) => void;
   onSaveProgress: (page: number, percent: number) => void;
   onBack: () => void;
@@ -44,9 +47,11 @@ const FITS: { value: ComicFit; label: string }[] = [
 
 export function ComicReader({
   book,
+  editions = [],
+  targetPage = null,
   settings,
   colabAvailable = false,
-  colabDefaultGpu = "L4",
+  gpuMode,
   onColorizeBook,
   onOpenBookById,
   onSettingsChange,
@@ -56,14 +61,20 @@ export function ComicReader({
   const parseInitialIndex = (locatorValue: string | null | undefined) =>
     Math.max(0, (Number.parseInt(locatorValue || "1", 10) || 1) - 1);
 
+  const resolveStartIndex = (locatorValue: string | null | undefined, forcedPage: number | null) =>
+    forcedPage !== null && forcedPage > 0
+      ? Math.max(0, forcedPage - 1)
+      : parseInitialIndex(locatorValue);
+
   const [pages, setPages] = useState<ComicPageInfo[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(() =>
-    parseInitialIndex(book.locator_value),
+    resolveStartIndex(book.locator_value, targetPage),
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
   const [selectedColorizeMode, setSelectedColorizeMode] = useState<ColorizeMode>("style");
+  const [selectedGpuMode, setSelectedGpuMode] = useState<ColabGpuMode>(gpuMode);
   const { isSupported: fsSupported, isFullscreen, toggleFullscreen, exitFullscreen } =
     useFullscreen();
   const { chromeVisible, reveal, toggle, barHoverProps } = useAutoHideChrome({
@@ -93,7 +104,7 @@ export function ComicReader({
 
   useEffect(() => {
     let cancelled = false;
-    const savedStartIdx = parseInitialIndex(book.locator_value);
+    const savedStartIdx = resolveStartIndex(book.locator_value, targetPage);
     setLoading(true);
     setError(null);
     setPages([]);
@@ -123,7 +134,7 @@ export function ComicReader({
       cancelled = true;
       flushProgress();
     };
-  }, [book.id, book.locator_value, flushProgress]);
+  }, [book.id, book.locator_value, targetPage, flushProgress]);
 
   // Flush unsaved progress if the browser tab is hidden or navigated away
   useEffect(() => {
@@ -330,7 +341,35 @@ export function ComicReader({
         </div>
 
         <div className="nav-actions">
-          <span style={{ fontSize: "0.85rem", color: "var(--text-muted)" }}>
+          {editions.length > 1 && onOpenBookById && (
+            <select
+              className="btn reader-version-select"
+              aria-label="Switch comic version"
+              title="Switch edition while staying on the same page"
+              value={book.id}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                if (nextId && nextId !== book.id) {
+                  flushProgress();
+                  void onOpenBookById(nextId, currentIndex + 1);
+                }
+              }}
+            >
+              {editions.map((ed, idx) => {
+                const baseLabel = ed.colorize_mode
+                  ? getColorizeModeMeta(ed.colorize_mode).shortLabel
+                  : "Original";
+                const dupCount = editions.filter((o) => o.colorize_mode === ed.colorize_mode).length;
+                const label = dupCount > 1 ? `${baseLabel} #${idx + 1}` : baseLabel;
+                return (
+                  <option key={ed.id} value={ed.id}>
+                    {label}
+                  </option>
+                );
+              })}
+            </select>
+          )}
+          <span style={{ fontSize: "0.85rem", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
             {pageRangeShort}
           </span>
           <button
@@ -483,7 +522,7 @@ export function ComicReader({
 
             {colabAvailable && onColorizeBook && (
               <div className="control-group" style={{ marginTop: "1.25rem", paddingTop: "1rem", borderTop: "1px solid var(--border)" }}>
-                <label>Colab GPU Colorization ({colabDefaultGpu})</label>
+                <label>Colab GPU Colorization</label>
                 {book.encoded_styles.length > 0 && (
                   <div className="encoded-styles-row" style={{ marginBottom: "0.55rem" }}>
                     <span className="encoded-styles-label">Encoded:</span>
@@ -498,7 +537,8 @@ export function ComicReader({
                         onClick={() => {
                           if (onOpenBookById && variant.book_id !== book.id) {
                             setShowControls(false);
-                            void onOpenBookById(variant.book_id);
+                            flushProgress();
+                            void onOpenBookById(variant.book_id, currentIndex + 1);
                           }
                         }}
                       >
@@ -515,7 +555,7 @@ export function ComicReader({
                   onSubmit={(e) => {
                     e.preventDefault();
                     setShowControls(false);
-                    onColorizeBook(selectedColorizeMode);
+                    onColorizeBook(selectedColorizeMode, selectedGpuMode);
                   }}
                 >
                   <select
@@ -532,6 +572,16 @@ export function ComicReader({
                         </option>
                       );
                     })}
+                  </select>
+                  <select
+                    className="btn colab-select"
+                    aria-label="GPU policy"
+                    value={selectedGpuMode}
+                    onChange={(e) => setSelectedGpuMode(e.target.value as ColabGpuMode)}
+                  >
+                    <option value="t4_only">T4 direct</option>
+                    <option value="l4_only">L4 only</option>
+                    <option value="l4_t4">L4 → T4 fallback</option>
                   </select>
                   <button type="submit" className="btn btn-primary" style={{ width: "100%" }}>
                     Queue Colorize

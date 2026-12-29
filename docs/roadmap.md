@@ -32,6 +32,8 @@
   - Metadata & cover extractors for `EPUB`, `MOBI`/`AZW3`, `FB2`, `PDF`, `MD`/`TXT`, and `CBR`/`CBZ`/`CB7` (including `ComicInfo.xml` and sidecar `metadata.opf` fallback).
   - Library UI: responsive grid/list views, cover cards, search, filters (format, reading status, shelf, tag, series), book detail drawer, and drag-and-drop upload.
   - Shelves/Collections, Tags, Series grouping, and Reading Status (`Unread` / `Reading` / `Finished`).
+  - Comics & Manga groups original and colorized editions by volume in series and flat views; opening a grouped volume lets the reader choose an edition.
+  - Selected comic volumes can queue as one Colab batch across series; network transfers overlap GPU work in the reused session.
 - **Exit checks:**
   - Scanning a mixed test library (EPUB, MOBI, PDF, MD, CBZ, CBR) populates titles, authors/series, covers, and formats without modifying source files.
   - Uploading a book via PWA indexes it immediately and displays it in the library.

@@ -3,6 +3,7 @@ export type ReaderTheme = "light" | "sepia" | "dark" | "oled";
 export type ThemeStyle = "aurora" | "editorial" | "retro" | "midnight" | "vivid" | "minimal";
 export type FontFamily = "serif" | "sans" | "mono";
 export type LibraryViewMode = "grid" | "list";
+export type CompletionSound = "off" | "soft" | "bright" | "chime" | "double";
 export type ReadingMode = "paginated" | "scrolled";
 export type ComicLayout = "single" | "double" | "webtoon";
 export type ComicDirection = "ltr" | "rtl";
@@ -34,6 +35,7 @@ export interface AppSettings {
   comic_direction: ComicDirection;
   comic_fit: ComicFit;
   library_view: LibraryViewMode;
+  completion_sound: CompletionSound;
 }
 
 export interface Capabilities {
@@ -91,6 +93,7 @@ export interface BookSummary {
   has_cover: boolean;
   cover_url: string | null;
   colorize_mode: ColorizeMode | null;
+  conversion_completed_at: string | null;
   source_book_id: string | null;
   encoded_styles: EncodedStyleVariant[];
   status: ReadingStatus;

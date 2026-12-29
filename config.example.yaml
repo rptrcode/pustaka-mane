@@ -37,14 +37,14 @@ colab:
   # Reuses host `google-colab-cli` keyring credentials (never store tokens here).
   enabled: true
   cli_binary: "colab"
-  default_gpu: "L4"
+  default_gpu: "T4"
   allow_t4_fallback: false
   provision_retries: 5
   provision_retry_wait_sec: 60
   provision_timeout_sec: 120
   upload_retries: 3
   upload_retry_wait_sec: 10
-  # Optional chunked upload/download size in KiB (0 = disabled, direct single transfer).
+  # Optional chunked upload size in KiB (0 = direct upload, with automatic timeout fallback).
   # Set to e.g. 512-8192 if multi-MB transfers hit write timeouts or SSLEOFError.
   transfer_chunk_kb: 0
   heartbeat_interval_sec: 30

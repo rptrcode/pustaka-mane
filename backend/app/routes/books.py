@@ -57,7 +57,7 @@ MEDIA_TYPES: dict[str, str] = {
 }
 
 
-_TITLE_STYLE_RE = re.compile(r"\[Colorized(?:\s*-\s*(Fast|Balanced|Rich|Style))?\]", re.IGNORECASE)
+_TITLE_STYLE_RE = re.compile(r"\[Colorized(?:[\s-]*(Fast|Balanced|Rich|Style))?\]", re.IGNORECASE)
 
 
 def _infer_style_from_name(name: str) -> ColorizeMode | None:
@@ -71,7 +71,7 @@ def _infer_style_from_name(name: str) -> ColorizeMode | None:
 def _load_encoded_style_maps(
     conn: sqlite3.Connection,
 ) -> tuple[
-    dict[str, tuple[ColorizeMode, str | None]],
+    dict[str, tuple[ColorizeMode, str | None, str | None]],
     dict[str, dict[ColorizeMode, EncodedStyleVariant]],
 ]:
     rows = conn.execute(
@@ -79,6 +79,7 @@ def _load_encoded_style_maps(
         SELECT pj.book_id AS source_id,
                pj.output_book_id AS output_id,
                pj.colorize_mode,
+               pj.finished_at,
                b.title AS output_title
         FROM processing_jobs pj
         JOIN books b ON b.id = pj.output_book_id
@@ -87,14 +88,14 @@ def _load_encoded_style_maps(
         """
     ).fetchall()
 
-    output_info: dict[str, tuple[ColorizeMode, str | None]] = {}
+    output_info: dict[str, tuple[ColorizeMode, str | None, str | None]] = {}
     variants_by_source: dict[str, dict[ColorizeMode, EncodedStyleVariant]] = {}
     for r in rows:
         out_id = str(r["output_id"])
         src_id = str(r["source_id"]) if r["source_id"] else None
         mode = normalize_colorize_mode(str(r["colorize_mode"] or "style"))
         if out_id not in output_info:
-            output_info[out_id] = (mode, src_id)
+            output_info[out_id] = (mode, src_id, str(r["finished_at"]) if r["finished_at"] else None)
         if src_id:
             bucket = variants_by_source.setdefault(src_id, {})
             if mode not in bucket:
@@ -109,7 +110,7 @@ def _load_encoded_style_maps(
 def _row_to_book_summary(
     row: sqlite3.Row,
     *,
-    output_info: dict[str, tuple[ColorizeMode, str | None]] | None = None,
+    output_info: dict[str, tuple[ColorizeMode, str | None, str | None]] | None = None,
     variants_by_source: dict[str, dict[ColorizeMode, EncodedStyleVariant]] | None = None,
 ) -> BookSummary:
     word_count = int(row["word_count"] or 0)
@@ -121,6 +122,7 @@ def _row_to_book_summary(
     fmt = str(row["format"])
 
     own_mode: ColorizeMode | None = None
+    conversion_completed_at: str | None = None
     source_book_id: str | None = None
     encoded_styles: list[EncodedStyleVariant] = []
     series_name = str(row["series_name"] or "")
@@ -132,7 +134,7 @@ def _row_to_book_summary(
             if series_index is None:
                 series_index = inf_idx
         if output_info and book_id in output_info:
-            own_mode, source_book_id = output_info[book_id]
+            own_mode, source_book_id, conversion_completed_at = output_info[book_id]
         else:
             own_mode = _infer_style_from_name(title) or _infer_style_from_name(str(row["file_path"]))
 
@@ -161,6 +163,7 @@ def _row_to_book_summary(
         has_cover=has_cover,
         cover_url=f"/api/books/{book_id}/cover" if has_cover else None,
         colorize_mode=own_mode,
+        conversion_completed_at=conversion_completed_at,
         source_book_id=source_book_id,
         encoded_styles=encoded_styles,
         status=row["status"],
@@ -503,19 +506,30 @@ async def upload_book(
 
 @router.delete("/books/{book_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_book(book_id: str, request: Request) -> None:
+    delete_books([book_id], request)
+
+
+@router.post("/books/delete-batch", status_code=status.HTTP_204_NO_CONTENT)
+def delete_books_batch(book_ids: list[str], request: Request) -> None:
+    """Delete a selected set of book records and managed uploaded files."""
+    if not book_ids:
+        return
+    delete_books(book_ids, request)
+
+
+def delete_books(book_ids: list[str], request: Request) -> None:
+    """Delete book records, unlinking files only from the managed upload inbox."""
     with request.app.state.db.connect() as conn:
-        row = _fetch_book(conn, book_id)
-        source_type = str(row["source_type"])
-        file_path = Path(str(row["file_path"]))
-        cover_path_raw = row["cover_path"]
-        if source_type == "uploaded" and file_path.is_file():
-            file_path.unlink()
-            prune_empty_upload_dirs(file_path, request.app.state.config.upload_path)
-        if cover_path_raw:
-            cover_path = Path(str(cover_path_raw))
-            if cover_path.is_file():
-                cover_path.unlink()
-        conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
+        for book_id in dict.fromkeys(book_ids):
+            row = _fetch_book(conn, book_id)
+            file_path = Path(str(row["file_path"]))
+            if row["source_type"] == "uploaded" and file_path.is_file():
+                file_path.unlink()
+                prune_empty_upload_dirs(file_path, request.app.state.config.upload_path)
+            cover_path_raw = row["cover_path"]
+            if cover_path_raw and Path(str(cover_path_raw)).is_file():
+                Path(str(cover_path_raw)).unlink()
+            conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
 
 
 @router.post("/library/scan", response_model=ScanResult)

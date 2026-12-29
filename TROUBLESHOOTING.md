@@ -8,6 +8,13 @@ Format for each entry: **Symptoms → Root Cause → Fix → Prevention / Verifi
 
 ## Known Environment Prerequisites
 
+### Series Colab jobs open separate sessions or wait on transfers
+
+- **Symptoms:** A series batch reprovisions Colab for each volume or the GPU sits idle during uploads and downloads.
+- **Root Cause:** Jobs submitted separately can reach the worker before the rest are queued. Shared remote input, output, or chunk names prevent concurrent transfers.
+- **Fix:** Submit selected book IDs through `/api/jobs/colab/books/batch` with one GPU policy. The worker uses unique remote paths and overlaps adjacent transfers while serializing GPU work. Different series can share the session when their GPU policy is compatible.
+- **Verification:** `test_colab_batch_overlaps_transfers_with_gpu_work` and `test_colab_book_batch_reuses_session_across_series`.
+
 ### CBR (RAR) extraction requires system `unrar` or `bsdtar`
 
 - **Symptoms:** Scanning or opening `.cbr` comic archives fails with `rarfile.RarCannotExec` or `Cannot find working tool`.
@@ -21,7 +28,7 @@ Format for each entry: **Symptoms → Root Cause → Fix → Prevention / Verifi
 
 - **Symptoms:** Uploading a multi-megabyte comic (or even a 3 MiB chunk) via `colab upload` fails after 30s with `TimeoutError('The write operation timed out')` or `SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING]')`, while small files (e.g., 8 KB scripts) upload immediately.
 - **Root Cause:** `google-colab-cli`'s `contents.py` sends the entire file as a single base64-encoded JSON `PUT` via `requests.request(..., timeout=(30, 300))`. The 30s connect timeout also bounds socket writes during TLS upload, and Colab's proxy can reset large single `PUT` bodies over residential connections.
-- **Fix:** [colab_runner.py](backend/app/colab_runner.py) supports optional chunked upload/download via `colab.transfer_chunk_kb` (default **`0` / disabled** for direct single transfers; set to e.g. `512`–`8192` KiB in `config.yaml` or `PUSTAKA_COLAB_TRANSFER_CHUNK_KB` on slower connections that hit the 30s write timeout), retries per transfer/chunk, reassembles on Colab/locally when enabled, and redacts `colab-runtime-proxy-token` from any error logs.
+- **Fix:** [colab_runner.py](backend/app/colab_runner.py) supports optional chunked uploads via `colab.transfer_chunk_kb` (default **`0` / direct upload**, with automatic chunked fallback for large uploads that time out). Downloads always use a direct Colab HTTP transfer with bounded retries. Colab tokens are redacted from error logs.
 - **Prevention / Verification:** Covered by `test_colab_chunked_upload_and_download` and `test_colab_token_redaction` in [test_colab_jobs.py](backend/tests/test_colab_jobs.py).
 
 
@@ -93,5 +100,29 @@ Format for each entry: **Symptoms → Root Cause → Fix → Prevention / Verifi
 
 - **Symptoms:** Colorization finishes all pages and logs `PUSTAKA_DONE /content/output_comic.cbz`, then immediately fails with a `google-colab-cli` traceback in `execution.py:293` / `runtime.py:305` (`RuntimeError: Connection was lost.`), discarding the finished comic.
 - **Root Cause:** With `colab.transfer_chunk_kb > 0`, `_download_file` launched a second `colab exec` (`prepare download`) immediately after `colorize comic` closed its Jupyter WebSocket. Both `prepare download` and `reassemble upload` ran with `retries=0`, so a transient Jupyter WebSocket drop on reconnect aborted the job.
-- **Fix:** [colab_runner.py](backend/app/colab_runner.py) now pre-splits `/content/output_comic.cbz` into download chunks inside the same `colorize comic` `colab exec` session (`build_colorize_exec_code(..., download_chunk_size_bytes=...)`) so Step 4 downloads directly via HTTP `colab download` without reopening a WebSocket. Both `reassemble upload` (now atomic/idempotent) and fallback `prepare download` also retry with `cfg.upload_retries`, and `prepare download` falls back to direct HTTP `colab download` if WebSocket exec remains unavailable.
+- **Fix:** [colab_runner.py](backend/app/colab_runner.py) downloads `/content/output_comic.cbz` directly through `colab download` with bounded retries. No post-colorization WebSocket exec is needed. Chunking remains available for uploads, where large transfers may need it.
 - **Prevention / Verification:** Covered by `test_colab_chunked_upload_and_download` and `test_colab_chunk_exec_retries_and_http_download_fallback` in [test_colab_jobs.py](backend/tests/test_colab_jobs.py).
+
+
+### Colorized comic pages have white uncolored patches on characters' faces and backgrounds
+
+- **Symptoms:** Colorized pages (especially in *Ghost in the Shell*) show stark white B&W patches over characters' faces, hair, shirts, or panel backgrounds while surrounding areas are colorized.
+- **Root Cause:** `build_speech_bubble_mask` in [colab/colorize_comic.py](colab/colorize_comic.py) previously marked any enclosed white connected component with `>= 5` small dark blobs (`>= 3%` ink density) as a speech bubble and flooded the entire connected white component. Characters' faces (white skin + eyes, eyebrows, nose, mouth, wrinkles) satisfied that rule, and open/borderless speech bubbles leaked their white flood-fill directly into faces and panel backgrounds.
+- **Fix:** Replaced connected-component flooding in `build_speech_bubble_mask` ([colab/colorize_comic.py](colab/colorize_comic.py)) with horizontal text-line validation (grouping uniform-height, white-surrounded comic letters into aligned rows and dialogue blocks). Compact closed bubbles still fill cleanly around lettering (including hollow counters `O/A/B/D/P/R`), while open/borderless bubbles restrict masking to tightly padded text-line regions so faces and backgrounds are never whitened.
+- **Prevention / Verification:** Visually verified on pages 10–11 of *Ghost in the Shell v1 06* (0% face/background false positives) and covered by `test_speech_bubble_mask_fills_hollow_letter_counters` in [test_colab_jobs.py](backend/tests/test_colab_jobs.py).
+
+
+### `Rich` / `Style` diffusion modes produce oversaturated neon colors, red faces, or green hair
+
+- **Symptoms:** B&W manga pages colorized in `Rich` or `Style` mode show harsh contrast, neon green/blue blotches, red-masked faces, or green/blue hair on dense multi-panel pages.
+- **Root Cause:** `colorize_page_style` previously used `StableDiffusionControlNetPipeline` (`txt2img` from 100% pure random noise) with high `ip_scale` (`0.45–0.50`) and only `12 steps` in `Rich` mode. On dense 6-panel pages, SD1.5 lacked a semantic color prior for small faces/hair and amplified chroma noise.
+- **Fix:** Upgraded `Rich` and `Style` in [colab/colorize_comic.py](colab/colorize_comic.py) to a two-stage pipeline: Stage 1 runs `MangaColorizationV2` + gentle LAB palette transfer for semantically accurate skin/hair/clothing colors, and Stage 2 refines it with `StableDiffusionControlNetImg2ImgPipeline` at controlled denoising strength (`0.35` / `0.42`), lower `ip_scale` (`0.25` / `0.30`), gentler CFG (`4.0` / `4.5`), and natural-toned prompts.
+- **Prevention / Verification:** Verified with `py_compile`, CPU `pytest`, and a live 4-page Colab comparison on pages 8–11 of *Ghost in the Shell v1 06*.
+
+
+### RGB-scanned B&W manga pages are skipped as "already color" in all colorization modes
+
+- **Symptoms:** Colorizing a comic (e.g., *Ghost in the Shell 1.5 - Human-Error Processor 01*) completes in `fast`, `balanced`, or `rich` mode while leaving almost all B&W pages uncolorized (`1 B&W colorized, 23 color kept`).
+- **Root Cause:** `color_richness_score` in [colab/colorize_comic.py](colab/colorize_comic.py) previously used HSV saturation (`(max - min) / max`). On B&W manga pages saved as RGB JPEGs, tiny 2–4 level scanner/compression chroma noise on near-black ink (e.g., `RGB(12, 10, 9)`) divides by a tiny brightness value and produces high HSV saturation, tripping the color-page skip threshold and also skewing `pick_best_color_reference` toward dark/near-black pages.
+- **Fix:** Replaced HSV saturation in `color_richness_score` ([colab/colorize_comic.py](colab/colorize_comic.py)) with perceptual CIE LAB chroma ($C^* = \sqrt{a^{*2} + b^{*2}}$) via `_rgb_to_lab`, classifying pages as grayscale when `mean_chroma < 4.0` and `vivid_ratio (C* >= 10) < 0.03`, and scoring color references by `mean_chroma * vivid_ratio`.
+- **Prevention / Verification:** Covered by `test_color_richness_score_handles_rgb_bw_scans_and_picks_painted_reference` in [test_colab_jobs.py](backend/tests/test_colab_jobs.py) and validated across all 28 source comics in `data/uploads/`.

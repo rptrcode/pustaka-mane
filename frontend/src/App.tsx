@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { buildUploadCheckItems, getColorizeModeMeta } from "./colorizeModes";
+import { groupComicEditions } from "./comicEditions";
 import { t } from "./i18n";
 import { BookTrackerView } from "./components/BookTrackerView";
 import { ColabView } from "./components/ColabView";
@@ -44,6 +45,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   comic_direction: "ltr",
   comic_fit: "fit-height",
   library_view: "grid",
+  completion_sound: "chime",
 };
 
 export function App() {
@@ -81,6 +83,7 @@ export function App() {
       skipExisting: boolean;
     }[]
   >([]);
+  const colabUploadCancelRequestedRef = useRef(false);
   const colabUploadDrainingRef = useRef(false);
 
   const [notice, setNotice] = useState<string | null>(null);
@@ -88,11 +91,12 @@ export function App() {
 
   const [activeBook, setActiveBook] = useState<BookSummary | null>(null);
   const [activeContent, setActiveContent] = useState<string>("");
+  const [readerTargetPage, setReaderTargetPage] = useState<number | null>(null);
 
   const [jobs, setJobs] = useState<ColabJobSummary[]>([]);
   const [activeJobCount, setActiveJobCount] = useState(0);
   const [unreadJobCount, setUnreadJobCount] = useState(0);
-  const [colabGpuMode, setColabGpuMode] = useState<ColabGpuMode>("l4_only");
+  const [colabGpuMode, setColabGpuMode] = useState<ColabGpuMode>("t4_only");
   const [colorizeMode, setColorizeMode] = useState<ColorizeMode>("style");
   const [skipExistingUploads, setSkipExistingUploads] = useState(true);
   const [colabDirectories, setColabDirectories] = useState<ColabDirectoryInfo[]>([]);
@@ -104,6 +108,7 @@ export function App() {
     bookId?: string;
   } | null>(null);
   const prevJobStatusRef = useRef<Map<string, string>>(new Map());
+  const jobSeenVersionRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback(
@@ -159,16 +164,12 @@ export function App() {
   );
 
   const loadComics = useCallback(
-    async (q: string, status: ReadingStatus | "", format: string, uploadedOnly = false) => {
+    async () => {
       setLoadingComics(true);
       setError(null);
       try {
-        const list = await api.listBooks({
-          q,
-          status,
-          format: format || "comic",
-          source_type: uploadedOnly ? "uploaded" : "",
-        });
+        // Keep all editions available to the picker even when one edition matches a filter.
+        const list = await api.listBooks({ format: "comic" });
         setComics(list);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to load comics");
@@ -209,11 +210,51 @@ export function App() {
     }
   }, []);
 
+  const playConversionFinishedSound = useCallback(() => {
+    try {
+      const AudioContextClass = window.AudioContext ??
+        (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioContextClass) return;
+      const context = new AudioContextClass();
+      const now = context.currentTime;
+      const sound = settings.completion_sound ?? "chime";
+      if (sound === "off") {
+        void context.close();
+        return;
+      }
+      const patterns = {
+        soft: [[0, 520]],
+        bright: [[0, 1040]],
+        chime: [[0, 660], [0.13, 880], [0.26, 1100]],
+        double: [[0, 820], [0.22, 820]],
+        off: [],
+      } as const;
+      for (const [offset, frequency] of patterns[sound]) {
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        oscillator.type = "sine";
+        oscillator.frequency.value = frequency;
+        gain.gain.setValueAtTime(0.0001, now + offset);
+        gain.gain.exponentialRampToValueAtTime(0.12, now + offset + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.11);
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        oscillator.start(now + offset);
+        oscillator.stop(now + offset + 0.12);
+      }
+      window.setTimeout(() => void context.close(), 600);
+    } catch {
+      // Audio can be unavailable until the browser receives a user gesture.
+    }
+  }, [settings.completion_sound]);
+
   const loadJobs = useCallback(async () => {
     try {
+      const seenVersion = jobSeenVersionRef.current;
       const data = await api.listJobs();
       const prevMap = prevJobStatusRef.current;
       let anyCompleted = false;
+      let completedCount = 0;
 
       for (const job of data.jobs) {
         const prevStatus = prevMap.get(job.id);
@@ -224,6 +265,7 @@ export function App() {
         ) {
           if (job.status === "completed") {
             anyCompleted = true;
+            completedCount += 1;
             const msg = `Colab finished colorizing "${job.source_title}"`;
             showToast(msg, "success", job.output_book_id ?? undefined);
             if (
@@ -250,13 +292,15 @@ export function App() {
         prevMap.set(job.id, job.status);
       }
 
+      if (completedCount > 0) playConversionFinishedSound();
+
       setJobs(data.jobs);
       setActiveJobCount(data.active_count);
-      setUnreadJobCount(data.unread_count);
+      if (seenVersion === jobSeenVersionRef.current) setUnreadJobCount(data.unread_count);
 
       if (anyCompleted) {
         void loadLibrary(searchQuery, statusFilter, formatFilter, booksUploadedOnly);
-        void loadComics(comicSearchQuery, comicStatusFilter, comicFormatFilter, comicsUploadedOnly);
+        void loadComics();
         void loadUploadedFiles();
         void loadColabUsage(true);
       }
@@ -275,6 +319,7 @@ export function App() {
     loadComics,
     loadLibrary,
     loadUploadedFiles,
+    playConversionFinishedSound,
     searchQuery,
     showToast,
     statusFilter,
@@ -290,7 +335,7 @@ export function App() {
         setSettings(s);
         await Promise.all([
           loadLibrary("", "", "", false),
-          loadComics("", "", "comic", false),
+          loadComics(),
           loadUploadedFiles(),
           loadJobs(),
         ]);
@@ -328,15 +373,11 @@ export function App() {
   useEffect(() => {
     if (!auth?.authenticated) return;
     const timer = window.setTimeout(() => {
-      void loadComics(comicSearchQuery, comicStatusFilter, comicFormatFilter, comicsUploadedOnly);
+      void loadComics();
     }, 150);
     return () => window.clearTimeout(timer);
   }, [
     auth?.authenticated,
-    comicSearchQuery,
-    comicStatusFilter,
-    comicFormatFilter,
-    comicsUploadedOnly,
     loadComics,
   ]);
 
@@ -345,7 +386,7 @@ export function App() {
     setAuth(res);
     const s = await api.getSettings();
     setSettings(s);
-    await Promise.all([loadLibrary("", "", ""), loadComics("", "", "comic")]);
+    await Promise.all([loadLibrary("", "", ""), loadComics()]);
   }
 
   async function handleLogout() {
@@ -364,11 +405,12 @@ export function App() {
     });
   }, []);
 
-  async function handleOpenBook(book: BookSummary) {
+  async function handleOpenBook(book: BookSummary, targetPage: number | null = null) {
     setError(null);
     setNotice(null);
     try {
       const fresh = await api.getBook(book.id);
+      setReaderTargetPage(targetPage);
       if (
         FOLIATE_FORMATS.has(fresh.format) ||
         COMIC_FORMATS.has(fresh.format) ||
@@ -489,7 +531,7 @@ export function App() {
       setNotice(`${parts.join(" · ")}.`);
       await Promise.all([
         loadLibrary(searchQuery, statusFilter, formatFilter, booksUploadedOnly),
-        loadComics(comicSearchQuery, comicStatusFilter, comicFormatFilter, comicsUploadedOnly),
+        loadComics(),
         loadUploadedFiles(),
       ]);
     }
@@ -505,7 +547,7 @@ export function App() {
       );
       await Promise.all([
         loadLibrary(searchQuery, statusFilter, formatFilter, booksUploadedOnly),
-        loadComics(comicSearchQuery, comicStatusFilter, comicFormatFilter, comicsUploadedOnly),
+        loadComics(),
         loadUploadedFiles(),
       ]);
     } catch (err) {
@@ -521,11 +563,27 @@ export function App() {
       setNotice(`Removed "${book.title}".`);
       await Promise.all([
         loadLibrary(searchQuery, statusFilter, formatFilter, booksUploadedOnly),
-        loadComics(comicSearchQuery, comicStatusFilter, comicFormatFilter, comicsUploadedOnly),
+        loadComics(),
         loadUploadedFiles(),
       ]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove book");
+    }
+  }
+
+  async function handleDeleteBooks(booksToDelete: BookSummary[]) {
+    setError(null);
+    setNotice(null);
+    try {
+      await api.deleteBooks(booksToDelete.map((book) => book.id));
+      setNotice(`Removed ${booksToDelete.length} edition${booksToDelete.length === 1 ? "" : "s"}.`);
+      await Promise.all([
+        loadLibrary(searchQuery, statusFilter, formatFilter, booksUploadedOnly),
+        loadComics(),
+        loadUploadedFiles(),
+      ]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to remove editions");
     }
   }
 
@@ -574,14 +632,18 @@ export function App() {
           }
         }
 
-        if (shouldUpload) {
+        if (shouldUpload && !colabUploadCancelRequestedRef.current) {
           try {
-            await api.uploadForColab(nextItem.file, {
+            const job = await api.uploadForColab(nextItem.file, {
               ...gpuModeToOpts(nextItem.gpuMode),
               colorize_mode: nextItem.colorizeMode,
               ignore_duplicates: nextItem.skipExisting,
             });
-            totalQueued += 1;
+            if (colabUploadCancelRequestedRef.current) {
+              await api.cancelJob(job.id);
+            } else {
+              totalQueued += 1;
+            }
             await loadJobs();
           } catch (err) {
             const msg =
@@ -610,7 +672,7 @@ export function App() {
           "info",
         );
         await Promise.all([
-          loadComics(comicSearchQuery, comicStatusFilter, comicFormatFilter, comicsUploadedOnly),
+          loadComics(),
           loadUploadedFiles(),
           loadJobs(),
         ]);
@@ -629,6 +691,7 @@ export function App() {
     files: FileList | File[],
     opts?: { gpuMode?: ColabGpuMode; colorizeMode?: ColorizeMode; skipExisting?: boolean },
   ) {
+    colabUploadCancelRequestedRef.current = false;
     setError(null);
     setNotice(null);
     const fileArr = Array.from(files);
@@ -676,6 +739,22 @@ export function App() {
     }
   }
 
+  async function handleColorizeSeries(bookIds: string[], mode: ColorizeMode, gpu: ColabGpuMode) {
+    setError(null);
+    try {
+      const jobs = await api.startColabBookBatch(bookIds, {
+        ...gpuModeToOpts(gpu), colorize_mode: mode,
+      });
+      showToast(`Queued ${jobs.length} series volumes on ${gpuModeLabel(gpu)} [${getColorizeModeMeta(mode).label}].`, "info");
+      setView("colab");
+      await loadJobs();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to queue series";
+      setError(message);
+      showToast(message, "error");
+    }
+  }
+
   async function handleReencodeJob(
     jobId: string,
     nextMode: ColorizeMode,
@@ -719,7 +798,7 @@ export function App() {
         );
         setView("colab");
         await Promise.all([
-          loadComics(comicSearchQuery, comicStatusFilter, comicFormatFilter),
+          loadComics(),
           loadJobs(),
         ]);
       } else {
@@ -761,23 +840,62 @@ export function App() {
     }
   }
 
-  async function handleOpenBookById(bookId: string) {
+  async function handleCancelAllJobs() {
+    colabUploadCancelRequestedRef.current = true;
+    colabUploadQueueRef.current = [];
+    try {
+      let cancelledCount: number;
+      try {
+        cancelledCount = (await api.cancelAllJobs()).cancelled_count;
+      } catch {
+        // The deployed backend may still be finishing jobs on the previous worker version.
+        const current = await api.listJobs(100);
+        const active = current.jobs.filter((job) =>
+          ["queued", "provisioning", "uploading", "running", "downloading"].includes(job.status),
+        );
+        await Promise.all(active.map((job) => api.cancelJob(job.id)));
+        cancelledCount = active.length;
+      }
+      showToast(`Cancelled ${cancelledCount} Colab job${cancelledCount === 1 ? "" : "s"}.`, "info");
+      await loadJobs();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to cancel all jobs", "error");
+    }
+  }
+
+  async function handleOpenBookById(bookId: string, targetPage?: number) {
     try {
       const fresh = await api.getBook(bookId);
-      await handleOpenBook(fresh);
+      await handleOpenBook(fresh, targetPage ?? null);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to open colorized comic", "error");
     }
   }
 
+  const activeComicEditions = useMemo(() => {
+    if (!activeBook || !COMIC_FORMATS.has(activeBook.format)) return [];
+    const pool = comics.some((c) => c.id === activeBook.id) ? comics : [...comics, activeBook];
+    const group = groupComicEditions(pool).find((g) =>
+      g.editions.some((ed) => ed.id === activeBook.id),
+    );
+    return group ? group.editions : [activeBook];
+  }, [activeBook, comics]);
+
   async function handleOpenColabPage() {
     setView("colab");
-    await Promise.all([loadJobs(), loadColabUsage(false), loadUploadedFiles()]);
-    if (unreadJobCount > 0) {
-      await api.markJobsSeen().catch(() => {});
-      setUnreadJobCount(0);
-    }
+    void Promise.all([loadJobs(), loadColabUsage(false), loadUploadedFiles()]);
   }
+
+  useEffect(() => {
+    if (view !== "colab" || !auth?.authenticated) return;
+    jobSeenVersionRef.current += 1;
+    const seenVersion = jobSeenVersionRef.current;
+    void api.markJobsSeen().then(() => {
+      if (seenVersion !== jobSeenVersionRef.current) return;
+      setUnreadJobCount(0);
+      void loadJobs();
+    }).catch(() => {});
+  }, [auth?.authenticated, loadJobs, view]);
 
   if (auth && auth.auth_enabled && !auth.authenticated) {
     return (
@@ -833,7 +951,7 @@ export function App() {
               className={`nav-pill ${view === "comics" ? "btn-active" : ""}`}
               onClick={() => {
                 setView("comics");
-                void loadComics(comicSearchQuery, comicStatusFilter, comicFormatFilter);
+                void loadComics();
               }}
             >
               <svg className="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -936,15 +1054,17 @@ export function App() {
             })
           }
           onOpenBook={(book) => void handleOpenBook(book)}
-          onOpenBookById={handleOpenBookById}
           onUploadFiles={handleUploadFiles}
           onColorizeBook={handleColorizeBook}
+          onColorizeSeries={handleColorizeSeries}
           colabAvailable={Boolean(health?.capabilities.colab_available)}
           colorizeMode={colorizeMode}
+          gpuMode={colabGpuMode}
           skipExistingUploads={skipExistingUploads}
           onOpenColab={() => void handleOpenColabPage()}
           onScan={handleScan}
           onDeleteBook={handleDeleteBook}
+          onDeleteBooks={handleDeleteBooks}
         />
       )}
 
@@ -971,6 +1091,7 @@ export function App() {
           onConvertDirectory={handleConvertDirectory}
           onUploadForColab={handleUploadForColab}
           onCancelJob={handleCancelJob}
+          onCancelAllJobs={handleCancelAllJobs}
           onRetryJob={handleRetryJob}
           onReencodeJob={handleReencodeJob}
           onColorizeBook={handleColorizeBook}
@@ -1006,16 +1127,19 @@ export function App() {
       {view === "reader" && activeBook && COMIC_FORMATS.has(activeBook.format) && (
         <ComicReader
           book={activeBook}
+          editions={activeComicEditions}
+          targetPage={readerTargetPage}
           settings={settings}
           colabAvailable={Boolean(health?.capabilities.colab_available)}
-          colabDefaultGpu={health?.capabilities.colab_default_gpu ?? "L4"}
-          onColorizeBook={(mode) => void handleColorizeBook(activeBook, mode)}
+          gpuMode={colabGpuMode}
+          onColorizeBook={(mode, gpu) => void handleColorizeBook(activeBook, mode, gpu)}
           onOpenBookById={handleOpenBookById}
           onSettingsChange={handleSettingsChange}
           onSaveProgress={handleSavePageProgress}
           onBack={() => {
+            setReaderTargetPage(null);
             setView("comics");
-            void loadComics(comicSearchQuery, comicStatusFilter, comicFormatFilter);
+            void loadComics();
           }}
         />
       )}

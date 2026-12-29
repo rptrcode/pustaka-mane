@@ -21,7 +21,7 @@ export const COLORIZE_MODE_OPTIONS: ColorizeModeMeta[] = [
     label: "Balanced",
     shortLabel: "Balanced",
     speed: "~0.8s/page",
-    desc: "Hi-Res U-Net (768px) + CIE LAB palette transfer from the comic's own color pages",
+    desc: "Hi-Res U-Net (768px) with natural colors and clean white outer margins",
   },
   {
     value: "rich",

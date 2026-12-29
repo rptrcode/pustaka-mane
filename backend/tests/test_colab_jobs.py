@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from backend.app.colab_runner import ColabComicRunner
 from backend.app.config import AppConfig, ColabConfig, PathsConfig, ScannerConfig
@@ -321,16 +321,12 @@ def test_colab_usage_endpoint_and_console_quota_logging(tmp_path: Path) -> None:
         assert "[quota] End: 99.21 CU (-0.38 CU used)" in done["log_tail"]
 
 
-def test_colab_chunked_upload_and_download(tmp_path: Path) -> None:
+def test_colab_chunked_upload_and_direct_download(tmp_path: Path) -> None:
     cbz_bytes = _make_sample_cbz_bytes()
     chunk_size = 512
     assert len(cbz_bytes) > chunk_size * 2
 
     uploaded_parts: dict[str, bytes] = {}
-    download_parts: list[bytes] = [
-        cbz_bytes[i : i + chunk_size] for i in range(0, len(cbz_bytes), chunk_size)
-    ]
-
     exec_calls: list[str] = []
 
     def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -345,19 +341,10 @@ def test_colab_chunked_upload_and_download(tmp_path: Path) -> None:
             exec_calls.append(code)
             if "Reassembled" in code:
                 return subprocess.CompletedProcess(cmd, 0, "[upload] Reassembled\n", "")
-            if "PUSTAKA_DL_CHUNKS" in code:
-                return subprocess.CompletedProcess(
-                    cmd,
-                    0,
-                    f"PUSTAKA_PROGRESS 2 2 1\nPUSTAKA_DL_CHUNKS {len(download_parts)}\n",
-                    "",
-                )
             return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
         if sub == "download":
-            remote_p = cmd[-2]
             local_p = Path(cmd[-1])
-            idx = int(remote_p.rsplit("_", 1)[1].split(".")[0])
-            local_p.write_bytes(download_parts[idx])
+            local_p.write_bytes(cbz_bytes)
             return subprocess.CompletedProcess(cmd, 0, "ok", "")
         return subprocess.CompletedProcess(cmd, 0, "ok", "")
 
@@ -406,16 +393,15 @@ def test_colab_chunked_upload_and_download(tmp_path: Path) -> None:
     )
     assert result.gpu_used == "L4"
     # Reassembled upload parts equal original bytes
-    part_keys = sorted(k for k in uploaded_parts if k.startswith("/content/.pustaka_up_"))
-    assert len(part_keys) == len(download_parts)
+    part_keys = sorted(k for k in uploaded_parts if ".upload_part" in k)
+    assert len(part_keys) == (len(cbz_bytes) + chunk_size - 1) // chunk_size
     assert b"".join(uploaded_parts[k] for k in part_keys) == cbz_bytes
-    # Reassembled download equals original bytes
+    # Download uses one direct HTTP transfer regardless of the upload chunk size.
     assert out_file.read_bytes() == cbz_bytes
     assert any("[upload] Chunk" in line for line in logs)
-    assert any("[download] Chunk" in line for line in logs)
-    # Only 2 exec calls: reassemble upload + colorize (which pre-splits download chunks in-session)
+    assert not any("[download] Chunk" in line for line in logs)
+    # Only 2 exec calls are needed for upload reassembly and colorization.
     assert len(exec_calls) == 2
-    assert not any("PUSTAKA_DL_CHUNKS" in line for line in logs)
 
 
 def test_colab_token_redaction_and_default_chunk_kb(tmp_path: Path) -> None:
@@ -457,7 +443,6 @@ def test_colab_token_redaction_and_default_chunk_kb(tmp_path: Path) -> None:
         output_path=out_file,
     )
     assert len(exec_inputs) == 1
-    assert "PUSTAKA_DL_CHUNKS" not in exec_inputs[0]
     assert "Reassembled" not in exec_inputs[0]
     assert out_file.read_bytes() == cbz_bytes
 
@@ -526,8 +511,6 @@ def test_colab_provision_timeout_triggers_stop_and_t4_fallback(tmp_path: Path) -
                 return subprocess.CompletedProcess(cmd, 124, "", "Command timed out after 120s")
             return subprocess.CompletedProcess(cmd, 0, "T4 ready", "")
         if sub == "exec":
-            if "PUSTAKA_DL_CHUNKS" in (input_text or ""):
-                return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_DL_CHUNKS 0\n", "")
             return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
         if sub == "download":
             Path(cmd[-1]).write_bytes(cbz_bytes)
@@ -595,8 +578,6 @@ def test_colab_optional_debug_logs_written_and_redacted(tmp_path: Path) -> None:
     def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
         sub = cmd[1]
         if sub == "exec":
-            if "PUSTAKA_DL_CHUNKS" in (input_text or ""):
-                return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_DL_CHUNKS 0\n", "")
             return subprocess.CompletedProcess(
                 cmd,
                 0,
@@ -692,6 +673,18 @@ def test_colorize_painted_composite_preserves_ink_margins_and_paints_panel_inter
     pr, pg, pb = out.getpixel((40, 40))
     assert pr > 180 and pg < 150 and pb < 110
 
+    # Fine source ink detail remains visible after the lower-resolution color pass.
+    detail_source = Image.new("L", (96, 96), color=240)
+    ImageDraw.Draw(detail_source).line((48, 15, 48, 80), fill=80, width=1)
+    detail_output = colorize_comic.composite_painted_with_ink(
+        detail_source,
+        Image.new("RGB", (96, 96), color=(40, 170, 220)),
+        keep_margins=False,
+        keep_bubbles=False,
+    )
+    detail_luma = detail_output.convert("L")
+    assert detail_luma.getpixel((48, 40)) + 30 < detail_luma.getpixel((45, 40))
+
     # Exec code propagates all 4 richness modes: fast, balanced, rich, style
     for mode in ("fast", "balanced", "rich", "style"):
         code = build_colorize_exec_code("/s.py", "/in.cbr", "/out.cbz", colorize_mode=mode)
@@ -700,7 +693,9 @@ def test_colorize_painted_composite_preserves_ink_margins_and_paints_panel_inter
     # Richness presets progress cleanly from U-Net fast -> balanced -> diffusion rich -> style
     assert colorize_comic.get_richness_preset("fast")["engine"] == "unet"
     assert colorize_comic.get_richness_preset("balanced")["engine"] == "unet"
-    assert colorize_comic.get_richness_preset("balanced")["palette_transfer"] is True
+    assert colorize_comic.get_richness_preset("balanced")["palette_transfer"] is False
+    assert colorize_comic.get_richness_preset("rich")["palette_transfer"] is False
+    assert colorize_comic.get_richness_preset("style")["palette_transfer"] is False
     assert colorize_comic.get_richness_preset("rich")["engine"] == "diffusion"
     assert colorize_comic.get_richness_preset("style")["engine"] == "diffusion"
     assert colorize_comic.get_richness_preset("rich")["steps"] < colorize_comic.get_richness_preset("style")["steps"]
@@ -711,9 +706,9 @@ def test_colorize_painted_composite_preserves_ink_margins_and_paints_panel_inter
     shifted = colorize_comic.transfer_color_palette(cool_src, warm_ref, strength=0.75)
     sr, _, sb = shifted.getpixel((16, 16))
     assert sr > 130 and sb < 160
-    # Warm fallback grade when ref_im is None
-    graded = colorize_comic.transfer_color_palette(cool_src, None, strength=0.65)
-    assert graded.size == (32, 32)
+    # With no native color reference, avoid applying a global hue cast.
+    ungraded = colorize_comic.transfer_color_palette(cool_src, None, strength=0.65)
+    assert ungraded.tobytes() == cool_src.tobytes()
 
 
 def test_speech_bubble_mask_fills_hollow_letter_counters() -> None:
@@ -742,6 +737,46 @@ def test_speech_bubble_mask_fills_hollow_letter_counters() -> None:
     assert mask[64, 82] >= 0.99
     # Dark panel outside the bubble stays unmasked (0.0)
     assert mask[10, 10] == 0.0
+
+    # 2. Enclosed white "face" with scattered facial features (eyes, eyebrows, nose, wide mouth, wrinkles)
+    # must NOT be mistaken for a speech bubble
+    face_page = Image.new("L", (300, 300), color=30)
+    for y in range(60, 210):
+        for x in range(80, 210):
+            face_page.putpixel((x, y), 250)
+    # Scattered non-row features: 2 wide eyebrows, 2 eyes, 1 tall nose, 1 wide mouth, 2 cheek marks
+    for x in range(100, 128):
+        for y in range(95, 98):
+            face_page.putpixel((x, y), 10)
+    for x in range(160, 188):
+        for y in range(95, 98):
+            face_page.putpixel((x, y), 10)
+    for x in range(106, 120):
+        for y in range(108, 118):
+            face_page.putpixel((x, y), 10)
+    for x in range(166, 180):
+        for y in range(108, 118):
+            face_page.putpixel((x, y), 10)
+    for x in range(142, 146):
+        for y in range(122, 152):
+            face_page.putpixel((x, y), 10)
+    for x in range(120, 170):
+        for y in range(170, 175):
+            face_page.putpixel((x, y), 10)
+    face_mask = colorize_comic.build_speech_bubble_mask(face_page)
+    assert float(face_mask.max()) == 0.0
+
+    # 3. Open/borderless bubble merging into a large white background must protect the text
+    # without leaking across the panel background
+    open_page = Image.new("L", (400, 400), color=250)
+    for gx in (40, 54, 68, 82, 96, 110):
+        for dy in range(9):
+            for dx in range(7):
+                if dx in (0, 1, 5, 6) or dy in (0, 1, 7, 8):
+                    open_page.putpixel((gx + dx, 40 + dy), 5)
+    open_mask = colorize_comic.build_speech_bubble_mask(open_page)
+    assert open_mask[44, 43] >= 0.99
+    assert open_mask[300, 300] == 0.0
 
 
 def test_encoded_styles_reencode_without_reupload_and_books_vs_comics_filter(tmp_path: Path) -> None:
@@ -812,8 +847,10 @@ def test_encoded_styles_reencode_without_reupload_and_books_vs_comics_filter(tmp
         # Verify encoded_styles metadata on original comic and colorized editions
         refreshed_orig = client.get(f"/api/books/{comic['id']}").json()
         assert [v["mode"] for v in refreshed_orig["encoded_styles"]] == ["fast", "balanced", "rich"]
+        assert refreshed_orig["conversion_completed_at"] is None
         refreshed_fast = client.get(f"/api/books/{fast_book_id}").json()
         assert refreshed_fast["colorize_mode"] == "fast"
+        assert refreshed_fast["conversion_completed_at"]
         assert refreshed_fast["source_book_id"] == comic["id"]
         assert [v["mode"] for v in refreshed_fast["encoded_styles"]] == ["fast", "balanced", "rich"]
 
@@ -1185,12 +1222,12 @@ def test_comic_series_inference_and_metadata_patch(tmp_path: Path) -> None:
         assert patched.json()["series_index"] == 1.0
 
 
-def test_colab_chunk_exec_retries_and_http_download_fallback(tmp_path: Path) -> None:
+def test_colab_chunked_upload_retries_and_direct_download(tmp_path: Path) -> None:
     cbz_bytes = _make_sample_cbz_bytes()
     chunk_size = 512
     assert len(cbz_bytes) > chunk_size * 2
 
-    attempts = {"reassemble": 0, "prepare_download": 0, "direct_download": 0}
+    attempts = {"reassemble": 0, "direct_download": 0}
 
     def fake_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
         sub = cmd[1]
@@ -1204,14 +1241,8 @@ def test_colab_chunk_exec_retries_and_http_download_fallback(tmp_path: Path) -> 
                     )
                 return subprocess.CompletedProcess(cmd, 0, "[upload] Reassembled\n", "")
             if "subprocess.Popen" in code:
-                # Simulate colorize succeeding without emitting PUSTAKA_DL_CHUNKS
                 return subprocess.CompletedProcess(
                     cmd, 0, "PUSTAKA_PROGRESS 2 2 0\nPUSTAKA_DONE /content/output_comic.cbz\n", ""
-                )
-            if "PUSTAKA_DL_CHUNKS" in code:
-                attempts["prepare_download"] += 1
-                return subprocess.CompletedProcess(
-                    cmd, 1, "", "RuntimeError: Connection was lost."
                 )
         if sub == "download":
             if cmd[-2] == "/content/output_comic.cbz":
@@ -1254,10 +1285,9 @@ def test_colab_chunk_exec_retries_and_http_download_fallback(tmp_path: Path) -> 
 
     assert result.gpu_used == "L4"
     assert attempts["reassemble"] == 2  # failed once, succeeded on retry
-    assert attempts["prepare_download"] == 3  # 1 initial + 2 retries
-    assert attempts["direct_download"] == 1  # fell back to direct HTTP download
+    assert attempts["direct_download"] == 1
     assert out_file.read_bytes() == cbz_bytes
-    assert any("falling back to direct HTTP download" in line for line in logs)
+    assert not any("prepare download" in line for line in logs)
 
 
 def test_upload_and_generated_files_organized_by_collection(tmp_path: Path) -> None:
@@ -1385,3 +1415,198 @@ def test_colab_batch_pending_jobs_reuse_single_session(tmp_path: Path) -> None:
         assert len(sessions_used) == 1
         assert any("Reusing warm Colab L4 session" in (done_jobs[1]["log_tail"] or "") for _ in [1])
         assert any("Closed session" in (done_jobs[2]["log_tail"] or "") for _ in [1])
+
+
+def test_colab_batch_overlaps_transfers_with_gpu_work(tmp_path: Path) -> None:
+    import threading
+
+    cbz_bytes = _make_sample_cbz_bytes()
+    first_gpu = threading.Event()
+    second_upload = threading.Event()
+    second_gpu = threading.Event()
+    first_download = threading.Event()
+    gpu_runs = 0
+    downloads = 0
+    uploads = 0
+    uploaded_paths: list[str] = []
+    gpu_codes: list[str] = []
+
+    def batch_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        nonlocal gpu_runs, downloads, uploads
+        sub = cmd[1]
+        if sub == "upload":
+            if cmd[-1].endswith("_input.cbz"):
+                uploads += 1
+                uploaded_paths.append(cmd[-1])
+                if uploads == 2:
+                    assert first_gpu.wait(2), "Next upload did not overlap GPU work"
+                    second_upload.set()
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        if sub == "exec":
+            gpu_runs += 1
+            gpu_codes.append(input_text or "")
+            if gpu_runs == 1:
+                first_gpu.set()
+                assert second_upload.wait(2), "Next volume was not uploaded during GPU work"
+            elif gpu_runs == 2:
+                second_gpu.set()
+                assert first_download.wait(2), "Previous download did not overlap GPU work"
+            return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
+        if sub == "download":
+            downloads += 1
+            if downloads == 1:
+                assert second_gpu.wait(2), "Next GPU run did not start during download"
+                first_download.set()
+            Path(cmd[-1]).write_bytes(cbz_bytes)
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, lib_dir = _make_colab_client(tmp_path, batch_cmd)
+    series_dir = lib_dir / "Overlap"
+    series_dir.mkdir()
+    for index in (1, 2):
+        (series_dir / f"Overlap 0{index}.cbz").write_bytes(cbz_bytes)
+
+    with client:
+        response = client.post(
+            "/api/jobs/colab/directory",
+            json={"directory": str(series_dir), "gpu": "L4", "colorize_mode": "fast"},
+        )
+        assert response.status_code == 201
+        jobs = response.json()["jobs"]
+        assert len(jobs) == 2
+        assert all(_wait_for_terminal_job(client, job["id"], timeout=8)["status"] == "completed"
+                   for job in jobs)
+    assert second_upload.is_set()
+    assert first_download.is_set()
+    assert len(uploaded_paths) == len(gpu_codes) == 2
+    assert all(repr(path) in code for path, code in zip(uploaded_paths, gpu_codes))
+
+
+def test_colab_book_batch_reuses_session_across_series(tmp_path: Path) -> None:
+    cbz_bytes = _make_sample_cbz_bytes()
+    sessions = 0
+
+    def batch_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        nonlocal sessions
+        if cmd[1] == "new":
+            sessions += 1
+        if cmd[1] == "exec":
+            return subprocess.CompletedProcess(cmd, 0, "PUSTAKA_PROGRESS 2 2 1\n", "")
+        if cmd[1] == "download":
+            Path(cmd[-1]).write_bytes(cbz_bytes)
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, lib_dir = _make_colab_client(tmp_path, batch_cmd)
+    for name in ("Akira", "Nausicaa"):
+        series_dir = lib_dir / name
+        series_dir.mkdir()
+        (series_dir / f"{name} 01.cbz").write_bytes(cbz_bytes)
+
+    with client:
+        books = client.get("/api/books?format=comic").json()
+        assert len(books) == 2
+        response = client.post(
+            "/api/jobs/colab/books/batch",
+            json={"book_ids": [book["id"] for book in books], "gpu": "L4",
+                  "colorize_mode": "balanced"},
+        )
+        assert response.status_code == 201
+        jobs = response.json()
+        assert len(jobs) == 2
+        assert all(_wait_for_terminal_job(client, job["id"], timeout=8)["status"] == "completed"
+                   for job in jobs)
+    assert sessions == 1
+    for name in ("Akira", "Nausicaa"):
+        assert list((tmp_path / "uploads" / name / "Colorized").glob("*.cbz"))
+
+
+def test_cancel_all_colab_jobs_cancels_active_and_queued(tmp_path: Path) -> None:
+    import threading
+
+    cbz_bytes = _make_sample_cbz_bytes()
+    provisioning = threading.Event()
+    release = threading.Event()
+
+    def blocking_cmd(cmd: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "new":
+            provisioning.set()
+            assert release.wait(3)
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    client, lib_dir = _make_colab_client(tmp_path, blocking_cmd)
+    for index in (1, 2):
+        (lib_dir / f"Cancel 0{index}.cbz").write_bytes(cbz_bytes)
+    with client:
+        books = client.get("/api/books?format=comic").json()
+        response = client.post(
+            "/api/jobs/colab/books/batch",
+            json={"book_ids": [book["id"] for book in books], "colorize_mode": "fast"},
+        )
+        assert response.status_code == 201
+        assert provisioning.wait(2)
+        cancelled = client.post("/api/jobs/cancel-all")
+        assert cancelled.status_code == 200
+        assert cancelled.json() == {"cancelled_count": 2}
+        release.set()
+        assert all(_wait_for_terminal_job(client, job["id"], timeout=5)["status"] == "cancelled"
+                   for job in response.json())
+
+
+def test_color_richness_score_handles_rgb_bw_scans_and_picks_painted_reference() -> None:
+    import sys
+
+    colab_dir = str(Path(__file__).resolve().parents[2] / "colab")
+    if colab_dir not in sys.path:
+        sys.path.insert(0, colab_dir)
+    import colorize_comic  # type: ignore[import-not-found]
+
+    # 1. Pure grayscale L-mode page
+    pure_gray = Image.new("L", (64, 64), color=180)
+    is_gray, score = colorize_comic.color_richness_score(pure_gray)
+    assert is_gray is True
+    assert score == 0.0
+
+    # 2. RGB-scanned B&W manga page with tiny dark-ink JPEG chroma noise
+    # (HSV saturation blows up on RGB(12, 10, 9), whereas CIE LAB chroma stays near zero)
+    noisy_bw = Image.new("RGB", (64, 64), color=(244, 242, 240))
+    for y in range(64):
+        for x in range(24):
+            noisy_bw.putpixel((x, y), (12, 10, 9))
+    is_gray, _ = colorize_comic.color_richness_score(noisy_bw)
+    assert is_gray is True
+    assert colorize_comic.is_grayscale_image(noisy_bw) is True
+
+    # 3. Dark title page with a small vivid logo (~6% red pixels on near-black background)
+    dark_title = Image.new("RGB", (64, 64), color=(4, 2, 2))
+    for y in range(24, 40):
+        for x in range(24, 40):
+            dark_title.putpixel((x, y), (200, 40, 40))
+    is_gray_title, title_score = colorize_comic.color_richness_score(dark_title)
+    assert is_gray_title is False
+
+    # 4. Full painted interior color page
+    painted = Image.new("RGB", (64, 64), color=(210, 145, 95))
+    for y in range(32, 64):
+        for x in range(64):
+            painted.putpixel((x, y), (70, 120, 185))
+    is_gray_painted, painted_score = colorize_comic.color_richness_score(painted)
+    assert is_gray_painted is False
+    assert painted_score > title_score
+
+    # pick_best_color_reference should pick the painted interior page over the dark title page
+    def _to_png(im: Image.Image) -> bytes:
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        return buf.getvalue()
+
+    picked = colorize_comic.pick_best_color_reference(
+        [
+            ("00_cover.png", _to_png(painted)),
+            ("01_dark_title.png", _to_png(dark_title)),
+            ("02_painted.png", _to_png(painted)),
+            ("03_bw.png", _to_png(noisy_bw)),
+        ]
+    )
+    assert picked is not None
+    assert picked[0] == "02_painted.png"

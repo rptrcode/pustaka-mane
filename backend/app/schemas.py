@@ -10,6 +10,7 @@ ThemeStyle = Literal["aurora", "editorial", "retro", "midnight", "vivid", "minim
 UiLanguage = Literal["kn", "en"]
 FontFamily = Literal["serif", "sans", "mono"]
 LibraryView = Literal["grid", "list"]
+CompletionSound = Literal["off", "soft", "bright", "chime", "double"]
 ReadingMode = Literal["paginated", "scrolled"]
 ComicLayout = Literal["single", "double", "webtoon"]
 ComicDirection = Literal["ltr", "rtl"]
@@ -55,6 +56,7 @@ class AppSettings(BaseModel):
     comic_direction: ComicDirection = "ltr"
     comic_fit: ComicFit = "fit-height"
     library_view: LibraryView = "grid"
+    completion_sound: CompletionSound = "chime"
 
 
 class Capabilities(BaseModel):
@@ -72,7 +74,7 @@ class Capabilities(BaseModel):
     cbr_tool: str | None = None
     colab_enabled: bool = False
     colab_available: bool = False
-    colab_default_gpu: str = "L4"
+    colab_default_gpu: str = "T4"
 
 
 class HealthResponse(BaseModel):
@@ -132,6 +134,7 @@ class BookSummary(BaseModel):
     has_cover: bool = False
     cover_url: str | None = None
     colorize_mode: ColorizeMode | None = None
+    conversion_completed_at: str | None = None
     source_book_id: str | None = None
     encoded_styles: list[EncodedStyleVariant] = Field(default_factory=list)
     status: ReadingStatus
@@ -195,6 +198,10 @@ class ColabBookJobRequest(BaseModel):
     gpu: str | None = None
     allow_t4_fallback: bool | None = None
     colorize_mode: ColorizeMode = "style"
+
+
+class ColabBookBatchRequest(ColabBookJobRequest):
+    book_ids: list[str] = Field(..., min_length=1)
 
 
 class ColabRetryJobRequest(BaseModel):

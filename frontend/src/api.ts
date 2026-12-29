@@ -151,6 +151,12 @@ export const api = {
       method: "DELETE",
     }),
 
+  deleteBooks: (ids: string[]) => request<void>("/api/books/delete-batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(ids),
+  }),
+
   scanLibrary: () =>
     request<ScanResult>("/api/library/scan", {
       method: "POST",
@@ -213,6 +219,15 @@ export const api = {
       }),
     }),
 
+  startColabBookBatch: (
+    bookIds: string[],
+    opts: { gpu: string; allow_t4_fallback: boolean; colorize_mode: ColorizeMode },
+  ) => request<ColabJobSummary[]>("/api/jobs/colab/books/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ book_ids: bookIds, job_type: "comic_colorize", ...opts }),
+  }),
+
   reencodeJob: (
     jobId: string,
     opts: { colorize_mode: ColorizeMode; gpu?: string; allow_t4_fallback?: boolean },
@@ -257,6 +272,10 @@ export const api = {
     request<ColabJobSummary>(`/api/jobs/${jobId}/cancel`, {
       method: "POST",
     }),
+
+  cancelAllJobs: () => request<{ cancelled_count: number }>("/api/jobs/cancel-all", {
+    method: "POST",
+  }),
 
   markJobsSeen: () =>
     request<{ marked_seen: number }>("/api/jobs/mark-seen", {

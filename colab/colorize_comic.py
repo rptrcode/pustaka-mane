@@ -3,8 +3,7 @@
 
 Supports four progressive richness stages (fast -> style-matched):
   - `fast`: MangaColorizationV2 U-Net (576px) with FFDNet denoising (~0.5s/page).
-  - `balanced`: Hi-Res MangaColorizationV2 U-Net (768px) + CIE LAB color-palette
-    transfer matched to the comic's own native color pages (~0.8s/page).
+  - `balanced`: Hi-Res MangaColorizationV2 U-Net (768px) with its natural colors.
   - `rich`: Draft reference-guided diffusion (SD1.5 DreamShaper-8 + ControlNet
     Lineart Anime + IP-Adapter Plus, 640px, 12 steps, ~1.5-2s/page).
   - `style` (default): Full reference-guided diffusion (DreamShaper-8 + ControlNet
@@ -39,11 +38,12 @@ WEIGHTS_DIR = REPO_DIR / "networks"
 HF_BASE = "https://huggingface.co/vergil1000/manga-colorization-v2/resolve/main"
 
 DEFAULT_STYLE_PROMPT = (
-    "hand-painted 1990s anime manga comic page, watercolor and gouache illustration, "
-    "rich natural colors, detailed painted shading, vibrant ink and watercolor art"
+    "hand-painted 1990s anime manga comic page, soft watercolor and gouache illustration, "
+    "natural skin tones, balanced muted colors, subtle painted shading, clean ink lineart"
 )
 DEFAULT_NEGATIVE_PROMPT = (
     "monochrome, grayscale, black and white, sepia, washed out, muddy, "
+    "neon, oversaturated, harsh contrast, red skin, green hair, blue skin, clown makeup, "
     "blurry text, lowres, deformed, watermark"
 )
 
@@ -58,28 +58,38 @@ RICHNESS_PRESETS: dict[str, dict[str, object]] = {
     },
     "balanced": {
         "engine": "unet",
-        "label": "Balanced (Hi-Res U-Net + Palette Transfer)",
+        "label": "Balanced (Hi-Res U-Net)",
         "max_size": 768,
         "denoise_sigma": 25,
-        "palette_transfer": True,
-        "palette_strength": 0.65,
+        "palette_transfer": False,
+        "palette_strength": 0.0,
     },
     "rich": {
         "engine": "diffusion",
-        "label": "Rich (Draft Diffusion + IP-Adapter)",
+        "label": "Rich (U-Net Base + Watercolor Img2Img)",
+        "max_size": 768,
+        "denoise_sigma": 25,
+        "palette_transfer": False,
+        "palette_strength": 0.0,
         "style_width": 640,
-        "steps": 12,
-        "guidance": 5.0,
-        "ip_scale": 0.45,
+        "steps": 18,
+        "strength": 0.35,
+        "guidance": 4.0,
+        "ip_scale": 0.25,
         "control_scale": 1.0,
     },
     "style": {
         "engine": "diffusion",
-        "label": "Style-Matched (Full Diffusion + IP-Adapter)",
+        "label": "Style-Matched (U-Net Base + Full Watercolor Img2Img)",
+        "max_size": 768,
+        "denoise_sigma": 25,
+        "palette_transfer": False,
+        "palette_strength": 0.0,
         "style_width": 768,
-        "steps": 22,
-        "guidance": 5.5,
-        "ip_scale": 0.50,
+        "steps": 24,
+        "strength": 0.42,
+        "guidance": 4.5,
+        "ip_scale": 0.30,
         "control_scale": 1.0,
     },
 }
@@ -184,20 +194,24 @@ def ensure_fast_model_repo() -> None:
 
 
 def color_richness_score(im) -> tuple[bool, float]:
-    """Return (is_grayscale, richness_score) for a comic page."""
-    from PIL import ImageStat
+    """Return (is_grayscale, richness_score) for a comic page using perceptual CIE LAB chroma.
+
+    Uses CIE LAB chroma instead of HSV saturation because HSV divides by brightness,
+    causing tiny 2-4 level JPEG/scanner chroma noise on near-black manga ink to register
+    as high saturation and falsely mark B&W pages as already colorized.
+    """
+    import numpy as np
 
     if im.mode in ("L", "1", "LA"):
         return True, 0.0
     rgb = im.convert("RGB")
     rgb.thumbnail((256, 256))
-    hsv = rgb.convert("HSV")
-    mean_sat = ImageStat.Stat(hsv).mean[1]
-    hist = hsv.split()[1].histogram()
-    total_px = max(1, sum(hist))
-    high_sat_ratio = sum(hist[40:]) / total_px
-    is_gray = mean_sat < 12.0 and high_sat_ratio < 0.03
-    return is_gray, float(mean_sat * high_sat_ratio)
+    lab = _rgb_to_lab(rgb)
+    chroma = np.sqrt(lab[..., 1] ** 2 + lab[..., 2] ** 2)
+    mean_chroma = float(np.mean(chroma))
+    vivid_ratio = float(np.mean(chroma >= 10.0))
+    is_gray = mean_chroma < 4.0 and vivid_ratio < 0.03
+    return is_gray, float(mean_chroma * vivid_ratio)
 
 
 def is_grayscale_image(im) -> bool:
@@ -345,10 +359,13 @@ def _fill_binary_holes(mask_2d):
 
 
 def build_speech_bubble_mask(orig_gray):
-    """Detect closed white speech-bubble interiors enclosing small dark text glyphs.
+    """Detect dialogue text blocks and closed speech-bubble interiors without leaking onto faces.
 
-    Fills all interior holes (letters, touching words, and closed letter counters like O/A/B/D/P/R)
-    so 100% of each speech bubble restores crisp original black-on-white lettering verbatim.
+    Validates horizontal rows of uniform-height comic lettering (rejecting facial features,
+    shading, and line art). For clean closed bubbles whose white interior stays compact around
+    the text block, fills the bubble interior (including hollow letter counters O/A/B/D/P/R).
+    For open/borderless bubbles that merge into panel backgrounds, restricts the mask strictly
+    to the tightly padded text-line region so faces and backgrounds are never whitened.
     """
     from collections import deque
 
@@ -361,11 +378,11 @@ def build_speech_bubble_mask(orig_gray):
     small = orig_gray.resize((work_w, work_h), Image.Resampling.BILINEAR)
     arr = np.asarray(small, dtype=np.uint8)
 
-    is_white = arr >= 220
+    is_white = arr >= 215
     is_dark = arr < 145
     total_px = work_w * work_h
 
-    # 1. Label connected components of white pixels and track bbox + which edges they touch
+    # 1. Label connected components of white pixels (for compact closed-bubble lookup)
     w_labels = np.zeros((work_h, work_w), dtype=np.int32)
     w_areas: dict[int, int] = {}
     w_edges: dict[int, int] = {}
@@ -408,17 +425,17 @@ def build_speech_bubble_mask(orig_gray):
                 w_edges[cur_label] = edge_bits
                 w_bboxes[cur_label] = (min_y, max_y, min_x, max_x)
 
-    # 2. Label small dark components (candidate text glyphs) and check if enclosed by one white label
+    # 2. Extract letter-like dark connected components surrounded by white
     d_visited = np.zeros((work_h, work_w), dtype=bool)
-    glyph_counts: dict[int, int] = {}
-    glyph_area_sum: dict[int, int] = {}
+    # Each glyph: (y0, y1, x0, x1, bh, bw, area, white_label)
+    glyphs: list[tuple[int, int, int, int, int, int, int, int]] = []
     for y in range(work_h):
         for x in range(work_w):
             if is_dark[y, x] and not d_visited[y, x]:
                 q = deque([(y, x)])
                 d_visited[y, x] = True
                 area = 0
-                adj_white: set[int] = set()
+                adj_white: dict[int, int] = {}
                 min_y = max_y = y
                 min_x = max_x = x
                 while q:
@@ -438,30 +455,198 @@ def build_speech_bubble_mask(orig_gray):
                                 d_visited[ny, nx] = True
                                 q.append((ny, nx))
                             elif w_labels[ny, nx] > 0:
-                                adj_white.add(int(w_labels[ny, nx]))
+                                lbl = int(w_labels[ny, nx])
+                                adj_white[lbl] = adj_white.get(lbl, 0) + 1
                 bw = max_x - min_x + 1
                 bh = max_y - min_y + 1
-                # Text glyph heuristic: small dark stroke surrounded by a candidate bubble white region
-                if 3 <= area <= 450 and bw <= 60 and bh <= 48 and len(adj_white) >= 1:
-                    # Pick the largest adjacent white component (ignores tiny counter-holes inside O/A/B/R)
-                    wl = max(adj_white, key=lambda lbl: w_areas.get(lbl, 0))
-                    wl_area = w_areas.get(wl, 0)
-                    edges_touched = bin(w_edges.get(wl, 0)).count("1")
-                    # Reject outer page margin (touches 3+ edges or > 18% of full page)
-                    if edges_touched < 3 and 220 <= wl_area <= (total_px * 0.18):
-                        glyph_counts[wl] = glyph_counts.get(wl, 0) + 1
-                        glyph_area_sum[wl] = glyph_area_sum.get(wl, 0) + area
+                if not (4 <= bh <= 22 and 1 <= bw <= 26 and 4 <= area <= 260):
+                    continue
+                if (bw / bh) > 2.4 or not adj_white:
+                    continue
+                # Verify the glyph sits on a predominantly white local background
+                by0 = max(0, min_y - 1)
+                by1 = min(work_h - 1, max_y + 1)
+                bx0 = max(0, min_x - 1)
+                bx1 = min(work_w - 1, max_x + 1)
+                top_w = is_white[by0, bx0 : bx1 + 1]
+                bot_w = is_white[by1, bx0 : bx1 + 1]
+                left_w = is_white[by0 : by1 + 1, bx0]
+                right_w = is_white[by0 : by1 + 1, bx1]
+                border_total = top_w.size + bot_w.size + left_w.size + right_w.size
+                border_white = int(top_w.sum() + bot_w.sum() + left_w.sum() + right_w.sum())
+                if border_white / max(1, border_total) < 0.55:
+                    continue
+                wl = max(adj_white, key=lambda lbl: w_areas.get(lbl, 0))
+                if w_areas.get(wl, 0) < 120:
+                    continue
+                glyphs.append((min_y, max_y, min_x, max_x, bh, bw, area, wl))
 
-    # 3. For each speech bubble (>= 5 enclosed glyphs & >= 3% ink density), solidly fill ALL interior holes
+    if len(glyphs) < 5:
+        return np.zeros((h, w), dtype=np.float32)
+
+    # 3. Group glyphs into horizontal text lines via Union-Find
+    n = len(glyphs)
+    parent = list(range(n))
+
+    def _find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i in range(n):
+        y0_i, y1_i, x0_i, x1_i, bh_i, _, _, wl_i = glyphs[i]
+        cy_i = 0.5 * (y0_i + y1_i)
+        for j in range(i + 1, n):
+            y0_j, y1_j, x0_j, x1_j, bh_j, _, _, wl_j = glyphs[j]
+            if wl_i != wl_j:
+                continue
+            max_h = max(bh_i, bh_j)
+            min_h = min(bh_i, bh_j)
+            if min_h / max_h < 0.55:
+                continue
+            cy_j = 0.5 * (y0_j + y1_j)
+            if abs(cy_i - cy_j) > 0.50 * max_h:
+                continue
+            h_gap = max(0, max(x0_i, x0_j) - min(x1_i, x1_j))
+            if h_gap <= 1.55 * max_h:
+                _union(i, j)
+
+    line_groups: dict[int, list[int]] = {}
+    for idx in range(n):
+        line_groups.setdefault(_find(idx), []).append(idx)
+
+    # Split into strong lines (>= 3 glyphs, tight height consistency) and short lines (1-2 glyphs)
+    strong_lines: list[dict[str, object]] = []
+    short_lines: list[dict[str, object]] = []
+    for idxs in line_groups.values():
+        heights = sorted(glyphs[k][4] for k in idxs)
+        med_h = float(heights[len(heights) // 2])
+        if med_h < 4.5:
+            continue
+        ly0 = min(glyphs[k][0] for k in idxs)
+        ly1 = max(glyphs[k][1] for k in idxs)
+        lx0 = min(glyphs[k][2] for k in idxs)
+        lx1 = max(glyphs[k][3] for k in idxs)
+        wl = glyphs[idxs[0]][7]
+        info = {
+            "idxs": idxs,
+            "count": len(idxs),
+            "med_h": med_h,
+            "y0": ly0,
+            "y1": ly1,
+            "x0": lx0,
+            "x1": lx1,
+            "wl": wl,
+        }
+        if len(idxs) >= 3 and (heights[-1] / max(1, heights[0])) <= 2.2:
+            strong_lines.append(info)
+        else:
+            short_lines.append(info)
+
+    if not strong_lines:
+        return np.zeros((h, w), dtype=np.float32)
+
+    # Attach short 1-2 glyph lines (e.g. "I" or "NO") only if vertically adjacent to a strong line
+    all_lines = list(strong_lines)
+    for sl in short_lines:
+        sl_wl = sl["wl"]
+        sl_h = float(sl["med_h"])
+        for st in strong_lines:
+            if st["wl"] != sl_wl:
+                continue
+            st_h = float(st["med_h"])
+            if min(sl_h, st_h) / max(sl_h, st_h) < 0.55:
+                continue
+            v_gap = max(0, max(int(sl["y0"]), int(st["y0"])) - min(int(sl["y1"]), int(st["y1"])))
+            if v_gap > 1.6 * max(sl_h, st_h):
+                continue
+            pad_x = max(8, int(round(max(sl_h, st_h))))
+            if int(sl["x0"]) <= int(st["x1"]) + pad_x and int(sl["x1"]) >= int(st["x0"]) - pad_x:
+                all_lines.append(sl)
+                break
+
+    # 4. Group validated lines into dialogue blocks (speech bubbles)
+    m = len(all_lines)
+    lparent = list(range(m))
+
+    def _lfind(i: int) -> int:
+        while lparent[i] != i:
+            lparent[i] = lparent[lparent[i]]
+            i = lparent[i]
+        return i
+
+    def _lunion(a: int, b: int) -> None:
+        ra, rb = _lfind(a), _lfind(b)
+        if ra != rb:
+            lparent[rb] = ra
+
+    for i in range(m):
+        li = all_lines[i]
+        for j in range(i + 1, m):
+            lj = all_lines[j]
+            if li["wl"] != lj["wl"]:
+                continue
+            mh = max(float(li["med_h"]), float(lj["med_h"]))
+            v_gap = max(0, max(int(li["y0"]), int(lj["y0"])) - min(int(li["y1"]), int(lj["y1"])))
+            pad_x = max(10, int(round(1.5 * mh)))
+            h_overlap = int(li["x0"]) <= int(lj["x1"]) + pad_x and int(li["x1"]) >= int(lj["x0"]) - pad_x
+            if v_gap <= 1.85 * mh and h_overlap:
+                _lunion(i, j)
+
+    blocks: dict[int, list[dict[str, object]]] = {}
+    for idx in range(m):
+        blocks.setdefault(_lfind(idx), []).append(all_lines[idx])
+
+    # 5. Render leak-proof mask for each validated dialogue block (>= 5 total glyphs)
     bubble_small = np.zeros((work_h, work_w), dtype=bool)
-    for wl, count in glyph_counts.items():
-        wl_area = max(1, w_areas.get(wl, 1))
-        ink_density = glyph_area_sum.get(wl, 0) / wl_area
-        if count >= 5 and ink_density >= 0.03:
-            y0, y1, x0, x1 = w_bboxes[wl]
-            sub = w_labels[y0 : y1 + 1, x0 : x1 + 1] == wl
+    for blines in blocks.values():
+        total_glyphs = sum(int(ln["count"]) for ln in blines)
+        if total_glyphs < 5:
+            continue
+        wl = int(blines[0]["wl"])
+        med_h = float(sorted(float(ln["med_h"]) for ln in blines)[len(blines) // 2])
+        pad = max(3, int(round(0.45 * med_h)))
+
+        by0 = max(0, min(int(ln["y0"]) for ln in blines) - pad)
+        by1 = min(work_h - 1, max(int(ln["y1"]) for ln in blines) + pad)
+        bx0 = max(0, min(int(ln["x0"]) for ln in blines) - pad)
+        bx1 = min(work_w - 1, max(int(ln["x1"]) for ln in blines) + pad)
+        text_box_area = max(1, (by1 - by0 + 1) * (bx1 - bx0 + 1))
+
+        wl_area = w_areas.get(wl, 0)
+        edges_touched = bin(w_edges.get(wl, 0)).count("1")
+        wy0, wy1, wx0, wx1 = w_bboxes[wl]
+
+        # Closed compact speech bubble: fill its entire interior cleanly (including O/A/B/D/P/R counters)
+        is_compact_closed_bubble = (
+            edges_touched < 3
+            and wl_area <= (total_px * 0.065)
+            and wl_area <= (text_box_area * 3.2)
+            and (wy1 - wy0 + 1) <= int((by1 - by0 + 1) * 2.2 + 20)
+            and (wx1 - wx0 + 1) <= int((bx1 - bx0 + 1) * 2.0 + 16)
+        )
+        if is_compact_closed_bubble:
+            sub = w_labels[wy0 : wy1 + 1, wx0 : wx1 + 1] == wl
             filled = _fill_binary_holes(sub)
-            bubble_small[y0 : y1 + 1, x0 : x1 + 1] |= filled
+            bubble_small[wy0 : wy1 + 1, wx0 : wx1 + 1] |= filled
+        else:
+            # Open/borderless bubble: mask ONLY the tightly padded text-line boxes (never flood into panel)
+            local_mask = np.zeros((by1 - by0 + 1, bx1 - bx0 + 1), dtype=bool)
+            for ln in blines:
+                ly0 = max(by0, int(ln["y0"]) - pad) - by0
+                ly1 = min(by1, int(ln["y1"]) + pad) - by0
+                lx0 = max(bx0, int(ln["x0"]) - pad) - bx0
+                lx1 = min(bx1, int(ln["x1"]) + pad) - bx0
+                local_mask[ly0 : ly1 + 1, lx0 : lx1 + 1] = True
+            # Keep only pixels belonging to the white bubble or dark text inside those padded lines
+            sub_valid = (w_labels[by0 : by1 + 1, bx0 : bx1 + 1] == wl) | is_dark[by0 : by1 + 1, bx0 : bx1 + 1]
+            bubble_small[by0 : by1 + 1, bx0 : bx1 + 1] |= _fill_binary_holes(local_mask & sub_valid)
 
     # Slight 3x3 dilation (1px at 512w) eliminates anti-aliased edge bleed without spilling outside bubble
     bubble_im = Image.fromarray((bubble_small.astype(np.uint8)) * 255, mode="L")
@@ -522,14 +707,16 @@ def _lab_to_rgb(lab):
 def transfer_color_palette(src_im, ref_im=None, *, strength: float = 0.65):
     """Transfer chromaticity palette from a native color comic page onto U-Net output in CIE LAB.
 
-    When no native color reference page exists, applies a subtle warm watercolor tonal grade
-    so `balanced` mode remains visibly richer than `fast`.
+    Without a native color reference, preserve the semantic colorizer output. A global
+    palette grade can tint every page when a comic has no color reference pages.
     """
     import numpy as np
     from PIL import Image
 
     strength = float(max(0.0, min(1.0, strength)))
     if strength <= 0.0:
+        return src_im.convert("RGB")
+    if ref_im is None:
         return src_im.convert("RGB")
 
     src_lab = _rgb_to_lab(src_im.convert("RGB"))
@@ -562,11 +749,6 @@ def transfer_color_palette(src_im, ref_im=None, *, strength: float = 0.65):
             out_lab[..., 0] = np.clip(
                 src_lab[..., 0] * (1.0 - l_strength) + l_trans * l_strength, 0.0, 100.0
             )
-    else:
-        # Warm watercolor/gouache tonal refinement when no color reference page exists
-        out_lab[..., 1] = src_lab[..., 1] * (1.0 + 0.18 * strength) + (2.0 * strength)
-        out_lab[..., 2] = src_lab[..., 2] * (1.0 + 0.18 * strength) + (4.0 * strength)
-
     return Image.fromarray(_lab_to_rgb(out_lab), mode="RGB")
 
 
@@ -599,20 +781,40 @@ def composite_painted_with_ink(
     orig_rgb = np.repeat(orig_y[..., None], 3, axis=-1)
     blended = painted * ink_factor + np.minimum(painted, orig_rgb) * (1.0 - ink_factor)
 
+    # The colorizer runs at a smaller inference size than many source scans. Restore
+    # high-frequency source detail in luminance so thin ink and screentone texture survive
+    # the upscale while the model's color channels remain intact.
+    from PIL import ImageFilter
+
+    orig_luma = np.asarray(orig_gray, dtype=np.float32)
+    smooth_luma = np.asarray(orig_gray.filter(ImageFilter.GaussianBlur(radius=1.0)), dtype=np.float32)
+    source_detail = orig_luma - smooth_luma
+    blended_ycbcr = np.asarray(Image.fromarray(
+        np.clip(blended, 0.0, 255.0).astype(np.uint8), mode="RGB"
+    ).convert("YCbCr"), dtype=np.float32)
+    blended_ycbcr[..., 0] = np.clip(blended_ycbcr[..., 0] + source_detail * 0.85, 0.0, 255.0)
+    blended = np.asarray(Image.fromarray(blended_ycbcr.astype(np.uint8), mode="YCbCr").convert("RGB"),
+                         dtype=np.float32)
+
     if keep_bubbles:
         bubble_w = build_speech_bubble_mask(orig_gray)[..., None]
         blended = blended * (1.0 - bubble_w) + orig_rgb * bubble_w
 
     if keep_margins:
         margin_w = build_outer_margin_mask(orig_gray)[..., None]
-        blended = blended * (1.0 - margin_w) + orig_rgb * margin_w
+        white_page = np.full_like(orig_rgb, 255.0)
+        blended = blended * (1.0 - margin_w) + white_page * margin_w
 
     return Image.fromarray(np.clip(blended, 0.0, 255.0).astype(np.uint8), mode="RGB")
 
 
 def load_style_pipeline(device: str, style_ref_im, *, ip_scale: float):
     import torch
-    from diffusers import ControlNetModel, DPMSolverMultistepScheduler, StableDiffusionControlNetPipeline
+    from diffusers import (
+        ControlNetModel,
+        DPMSolverMultistepScheduler,
+        StableDiffusionControlNetImg2ImgPipeline,
+    )
 
     dtype = torch.float16 if device == "cuda" else torch.float32
     emit("PUSTAKA_STAGE Loading ControlNet Lineart Anime...")
@@ -621,8 +823,8 @@ def load_style_pipeline(device: str, style_ref_im, *, ip_scale: float):
         torch_dtype=dtype,
     )
 
-    emit("PUSTAKA_STAGE Loading DreamShaper-8 watercolor/comic model...")
-    pipe = StableDiffusionControlNetPipeline.from_pretrained(
+    emit("PUSTAKA_STAGE Loading DreamShaper-8 watercolor/comic img2img model...")
+    pipe = StableDiffusionControlNetImg2ImgPipeline.from_pretrained(
         "Lykon/dreamshaper-8",
         controlnet=controlnet,
         torch_dtype=dtype,
@@ -662,12 +864,14 @@ def load_style_pipeline(device: str, style_ref_im, *, ip_scale: float):
 def colorize_page_style(
     pipe,
     orig_gray,
+    base_color_im,
     *,
     style_ref_im,
     has_ip_adapter: bool,
     device: str,
     max_width: int,
     steps: int,
+    strength: float,
     guidance: float,
     control_scale: float,
     seed: int,
@@ -690,11 +894,16 @@ def colorize_page_style(
     arr = np.clip((arr - 12.0) * 1.15, 0.0, 255.0).astype(np.uint8)
     lineart = Image.fromarray(arr, mode="RGB")
 
+    # Stage-1 U-Net semantic color base anchors skin tones, hair, and clothes before watercolor polish
+    init_rgb = base_color_im.convert("RGB").resize((target_w, target_h), Image.Resampling.LANCZOS)
+
     gen = torch.Generator(device=device).manual_seed(seed)
     kwargs = dict(
         prompt=prompt,
         negative_prompt=DEFAULT_NEGATIVE_PROMPT,
-        image=lineart,
+        image=init_rgb,
+        control_image=lineart,
+        strength=float(max(0.1, min(0.85, strength))),
         num_inference_steps=steps,
         guidance_scale=guidance,
         controlnet_conditioning_scale=control_scale,
@@ -727,6 +936,7 @@ def main() -> int:
     parser.add_argument("--ip-scale", type=float, default=None, help="Override IP-Adapter style strength")
     parser.add_argument("--control-scale", type=float, default=None, help="Override ControlNet lineart lock")
     parser.add_argument("--steps", type=int, default=None, help="Override diffusion steps per page")
+    parser.add_argument("--strength", type=float, default=None, help="Override img2img denoising strength (0.1-0.85)")
     parser.add_argument("--guidance", type=float, default=None, help="Override CFG guidance scale")
     parser.add_argument("--style-width", type=int, default=None, help="Override max inference width for diffusion")
     parser.add_argument("--prompt", default=DEFAULT_STYLE_PROMPT, help="Prompt for diffusion modes")
@@ -760,8 +970,9 @@ def main() -> int:
     eff_style_width = int(
         args.style_width if args.style_width is not None else preset.get("style_width", 768)
     )
-    eff_steps = int(args.steps if args.steps is not None else preset.get("steps", 22))
-    eff_guidance = float(args.guidance if args.guidance is not None else preset.get("guidance", 5.5))
+    eff_steps = int(args.steps if args.steps is not None else preset.get("steps", 24))
+    eff_strength = float(args.strength if args.strength is not None else preset.get("strength", 0.42))
+    eff_guidance = float(args.guidance if args.guidance is not None else preset.get("guidance", 4.5))
     eff_ip_scale = float(args.ip_scale if args.ip_scale is not None else preset.get("ip_scale", 0.50))
     eff_control_scale = float(
         args.control_scale if args.control_scale is not None else preset.get("control_scale", 1.0)
@@ -809,24 +1020,25 @@ def main() -> int:
             elif engine == "diffusion":
                 emit("PUSTAKA_STAGE No native color pages found; using default watercolor/gouache style prompt")
             else:
-                emit("PUSTAKA_STAGE No native color pages found; applying warm watercolor palette grade")
+                emit("PUSTAKA_STAGE No native color pages found; preserving the colorizer's natural palette")
+
+    # Always load MangaColorizationV2: used directly for fast/balanced and as Stage-1 semantic base for rich/style
+    ensure_fast_model_repo()
+    emit(f"PUSTAKA_STAGE Loading MangaColorizationV2 on {device.upper()}...")
+    sys.path.insert(0, str(REPO_DIR))
+    os.chdir(str(REPO_DIR))
+    from colorizator import MangaColorizator  # type: ignore[import-not-found]
+
+    fast_colorizer = MangaColorizator(
+        device,
+        generator_path=str(WEIGHTS_DIR / "generator.zip"),
+    )
 
     if engine == "diffusion":
         style_pipe, has_ip_adapter = load_style_pipeline(
             device,
             style_ref_im,
             ip_scale=eff_ip_scale,
-        )
-    else:
-        ensure_fast_model_repo()
-        emit(f"PUSTAKA_STAGE Loading MangaColorizationV2 on {device.upper()}...")
-        sys.path.insert(0, str(REPO_DIR))
-        os.chdir(str(REPO_DIR))
-        from colorizator import MangaColorizator  # type: ignore[import-not-found]
-
-        fast_colorizer = MangaColorizator(
-            device,
-            generator_path=str(WEIGHTS_DIR / "generator.zip"),
         )
 
     emit(f"PUSTAKA_STAGE Processing {total} pages on {device.upper()} [{mode_label}]...")
@@ -849,40 +1061,45 @@ def main() -> int:
                 orig_w, orig_h = im.size
                 orig_gray = im.convert("L")
 
+            # Stage 1: MangaColorizationV2 semantic color base (+ optional LAB palette transfer)
+            rgb = orig_gray.convert("RGB")
+            arr = np.array(rgb)
+            infer_size = round_to_multiple(min(orig_w, orig_h), 32, min_val=256, max_val=eff_max_size)
+            fast_colorizer.set_image(
+                arr,
+                size=infer_size,
+                apply_denoise=args.denoise,
+                denoise_sigma=args.denoise_sigma,
+            )
+            colorized_arr = fast_colorizer.colorize()
+            if colorized_arr.dtype != np.uint8:
+                colorized_arr = np.clip(colorized_arr * 255.0, 0, 255).astype(np.uint8)
+            painted_im = Image.fromarray(colorized_arr)
+            if eff_palette_transfer and eff_palette_strength > 0.0:
+                painted_im = transfer_color_palette(
+                    painted_im,
+                    style_ref_im,
+                    strength=eff_palette_strength,
+                )
+
             if engine == "diffusion":
+                # Stage 2: ControlNet Img2Img watercolor refinement anchored on Stage-1 semantic colors
                 out_im = colorize_page_style(
                     style_pipe,
                     orig_gray,
+                    painted_im,
                     style_ref_im=style_ref_im,
                     has_ip_adapter=has_ip_adapter,
                     device=device,
                     max_width=eff_style_width,
                     steps=eff_steps,
+                    strength=eff_strength,
                     guidance=eff_guidance,
                     control_scale=eff_control_scale,
                     seed=42 + idx,
                     prompt=args.prompt,
                 )
             else:
-                rgb = orig_gray.convert("RGB")
-                arr = np.array(rgb)
-                infer_size = round_to_multiple(min(orig_w, orig_h), 32, min_val=256, max_val=eff_max_size)
-                fast_colorizer.set_image(
-                    arr,
-                    size=infer_size,
-                    apply_denoise=args.denoise,
-                    denoise_sigma=args.denoise_sigma,
-                )
-                colorized_arr = fast_colorizer.colorize()
-                if colorized_arr.dtype != np.uint8:
-                    colorized_arr = np.clip(colorized_arr * 255.0, 0, 255).astype(np.uint8)
-                painted_im = Image.fromarray(colorized_arr)
-                if eff_palette_transfer and eff_palette_strength > 0.0:
-                    painted_im = transfer_color_palette(
-                        painted_im,
-                        style_ref_im,
-                        strength=eff_palette_strength,
-                    )
                 out_im = composite_painted_with_ink(orig_gray, painted_im, keep_margins=True)
 
             buf = io.BytesIO()

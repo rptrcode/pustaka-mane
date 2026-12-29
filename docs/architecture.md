@@ -90,7 +90,7 @@ The FastAPI backend is organized into clean domain modules with explicit boundar
 | `scanner/` | Recursive scan + `watchdog` filesystem watcher over configured `library_paths` and `upload_dir`; deduplication via content hash (`sha256`) & path tracking; never mutates source library folders | `watchdog` |
 | `extractors/` | Per-format metadata & cover extraction: EPUB (OPF/cover), MOBI/AZW3 (PalmDOC/EXTH header & cover), PDF (`PyMuPDF`), Markdown/TXT (frontmatter/H1 title), Comics (`ComicInfo.xml` + first page thumbnail) | `PyMuPDF`, `Pillow`, `zipfile`, `rarfile`, `py7zr` |
 | `comics/` | Archive page indexing (natural sort) and on-demand page streaming (`/api/books/{id}/pages/{n}`) with optional LRU disk thumbnail/page cache | `rarfile` (`unrar`/`bsdtar`), `zipfile`, `py7zr`, `Pillow` |
-| `colab_runner` & `job_manager` | Single-worker background queue invoking host `google-colab-cli` (reusing host keyring auth, L4 GPU default) with `colab/colorize_comic.py` supporting 4 richness stages (`fast`, `balanced` LAB palette transfer, `rich` draft diffusion, `style` full diffusion), encoded-style tracking, zero-reupload re-encoding, duplicate-upload skip, and server directory batch conversion | `google-colab-cli` (`colab`), `sqlite3` |
+| `colab_runner` & `job_manager` | Single-worker background queue invoking host `google-colab-cli` (reusing host keyring auth, L4 GPU default) with `colab/colorize_comic.py` supporting 4 richness stages (`fast`, `balanced` high-resolution U-Net, `rich` draft diffusion, `style` full diffusion). Native color pages pass through unchanged, generated pages avoid palette grading, restore source ink/screentone detail, and preserve clean white outer margins. The worker overlaps uploads/downloads with serialized GPU work in one warm Colab session, with encoded-style tracking, zero-reupload re-encoding, duplicate-upload skip, and server directory batch conversion | `google-colab-cli` (`colab`), `sqlite3` |
 | `tracker/` | Personal Book & Reading Tracker (`/api/tracker/books/*`) for physical, ebook, and audiobook shelves, page progress, ratings, lending tracker, quotes/notes (`book_notes`), and reading stats | `FastAPI`, `sqlite3` |
 | `library/` | CRUD for books, shelves/collections, tags, series grouping, reading status, and file upload handling | `FastAPI` |
 | `reading/` | Sync endpoints for reading progress (locator + percentage), bookmarks, highlights/notes, Markdown export, and reading session logs/stats | `FastAPI` |
@@ -123,6 +123,9 @@ The FastAPI backend is organized into clean domain modules with explicit boundar
   - `POST /api/jobs/colab/upload` — upload comic archive (`.cbz`/`.cbr`/`.cb7`) into its collection folder and enqueue Colab L4/T4 colorization
   - `POST /api/jobs/colab/books/{book_id}` — enqueue an existing library comic without re-uploading
   - `POST /api/jobs/colab/directory` — batch-enqueue all comics in a server folder; all consecutive compatible pending jobs reuse **one** warm Colab GPU session and stop the VM automatically when the queue empties
+  - `POST /api/jobs/colab/books/batch` — enqueue selected book IDs together, including volumes from different series, with one colorization style and GPU policy
+  - `POST /api/jobs/cancel-all` — cancel all currently queued and active Colab jobs; the browser also clears files waiting in its local upload queue
+  - The Colab worker gives each queued volume unique remote input and output paths. A bounded transfer pool stages the next upload during GPU work and downloads completed outputs directly while the next volume colorizes. Upload chunking is optional for large or unreliable transfers. GPU colorization remains serialized within one compatible session; the worker waits for transfers before closing or changing sessions. Completed files are indexed into their own series collection folders.
   - `GET /api/jobs`, `GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/retry`, `POST /api/jobs/{job_id}/cancel`, `POST /api/jobs/mark-seen`
 - **Personal Book Tracker (migrated from Smruthi):**
   - `GET /api/tracker/books/summary` — total, reading now, finished this year, pages read, lent out
@@ -158,6 +161,8 @@ The FastAPI backend is organized into clean domain modules with explicit boundar
 ---
 
 ## 4. Client Architecture (React + TypeScript + Vite PWA)
+
+The Comics & Manga screen groups the original comic and its colorized editions into one volume card in both the series and flat views. `comicEditions.ts` derives groups from the existing `BookSummary` source link, normalized title, series name, and volume index. The card opens an edition picker; each edition keeps its own book ID and reading progress. Comic filters select visible groups, while the picker receives all editions in each visible group.
 
 ### Reader Adapter Pattern
 
@@ -241,3 +246,4 @@ Each adapter implements common lifecycle & navigation hooks:
 | :--- | :--- | :--- |
 | [ADR-001](adr/001-hybrid-format-pipeline.md) | Native Hybrid Format Pipeline (`foliate-js` + `PDF.js` + `markdown-it` + Server-Streamed Comics) | Accepted |
 | [ADR-002](adr/002-offline-storage-and-sync.md) | Explicit Offline Downloads (`OPFS`/`IndexedDB`) and Offline Mutation Sync Queue | Accepted |
+| [ADR-003](adr/003-colab-transfer-pipeline.md) | Pipelined Colab Transfers in One GPU Session | Accepted |

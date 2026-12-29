@@ -40,6 +40,7 @@ export interface ColabViewProps {
     opts?: { gpuMode?: ColabGpuMode; colorizeMode?: ColorizeMode; skipExisting?: boolean },
   ) => Promise<void>;
   onCancelJob: (jobId: string) => Promise<void>;
+  onCancelAllJobs: () => Promise<void>;
   onRetryJob: (jobId: string, mode: ColabGpuMode, colorizeMode: ColorizeMode) => Promise<void>;
   onReencodeJob: (jobId: string, colorizeMode: ColorizeMode, gpuMode: ColabGpuMode) => Promise<void>;
   onColorizeBook: (
@@ -56,9 +57,9 @@ const RUNNING_STATUSES = new Set(["provisioning", "uploading", "running", "downl
 const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
 
 const GPU_MODE_OPTIONS: { value: ColabGpuMode; label: string }[] = [
+  { value: "t4_only", label: "T4 direct" },
   { value: "l4_only", label: "L4 only (5 retries)" },
   { value: "l4_t4", label: "L4 → T4 fallback" },
-  { value: "t4_only", label: "T4 direct" },
 ];
 
 function formatFileSize(bytes: number): string {
@@ -124,6 +125,7 @@ export function ColabView({
   onConvertDirectory,
   onUploadForColab,
   onCancelJob,
+  onCancelAllJobs,
   onRetryJob,
   onReencodeJob,
   onColorizeBook,
@@ -131,6 +133,7 @@ export function ColabView({
   onOpenBookById,
 }: ColabViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [cancelAllBusy, setCancelAllBusy] = useState(false);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const [activeTab, setActiveTab] = useState<"jobs" | "uploads">("jobs");
@@ -282,6 +285,20 @@ export function ColabView({
         </div>
 
         <div className="colab-header-actions">
+          {(runningCount > 0 || queuedCount > 0 || uploadQueue.active) && (
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={cancelAllBusy}
+              onClick={() => {
+                if (!window.confirm("Cancel all queued and active Colab jobs?")) return;
+                setCancelAllBusy(true);
+                void onCancelAllJobs().finally(() => setCancelAllBusy(false));
+              }}
+            >
+              {cancelAllBusy ? "Cancelling…" : "Cancel all jobs"}
+            </button>
+          )}
           {notifPermission === "default" && (
             <button
               type="button"
@@ -354,6 +371,14 @@ export function ColabView({
             </span>
           )}
         </div>
+      )}
+
+      {runningCount > 0 && queuedCount > 0 && (
+        <p className="queue-session-note" role="status">
+          The next compatible job uploads to the active Colab session while the current
+          conversion runs, then starts conversion in that same session as soon as it is free.
+          Its download and library indexing can finish in the background.
+        </p>
       )}
 
       <div className="colab-layout">

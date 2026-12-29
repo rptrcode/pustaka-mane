@@ -68,6 +68,7 @@ def test_health_and_settings(tmp_path: Path) -> None:
             "comic_direction": "rtl",
             "comic_fit": "fit-width",
             "library_view": "list",
+            "completion_sound": "double",
         }
         put_res = client.put("/api/settings", json=updated)
         assert put_res.status_code == 200

@@ -596,6 +596,7 @@ select {
 }
 
 .book-cover-wrap {
+  position: relative;
   width: 100%;
   aspect-ratio: 3 / 4;
   border-radius: 8px;
@@ -1357,6 +1358,17 @@ select {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 0.85rem;
+}
+
+.queue-session-note {
+  margin: 0.5rem 0;
+  padding: 0.65rem 0.8rem;
+  border-left: 3px solid var(--accent);
+  border-radius: 0.35rem;
+  background: var(--accent-soft);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
 }
 
 .job-card-top {
@@ -2139,6 +2151,21 @@ select {
   white-space: nowrap;
 }
 
+.comic-editions {
+  margin-top: 0.45rem;
+}
+
+.comic-editions-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.25rem;
+}
+
+.comic-editions-list .style-chip {
+  font-size: 0.7rem;
+}
+
 .style-chip {
   flex: 0 0 auto;
   white-space: nowrap;
@@ -2276,6 +2303,102 @@ select {
   border-radius: 12px;
   padding: 0.65rem 0.85rem;
   margin-bottom: 0.85rem;
+}
+
+.edition-picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.edition-picker {
+  width: min(100%, 34rem);
+  max-height: 100%;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 1rem;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.25);
+}
+
+.edition-picker-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.edition-picker-header h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.15rem;
+}
+
+.edition-picker-header p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.edition-picker-list {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.edition-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.edition-picker-open {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex: 1;
+  min-width: 0;
+  min-height: 4.5rem;
+  padding: 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.edition-picker-open:hover,
+.edition-picker-open:focus-visible {
+  border-color: var(--accent);
+}
+
+.edition-picker-open img {
+  width: 2.7rem;
+  height: 3.6rem;
+  object-fit: cover;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.edition-picker-open span {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.edition-picker-open small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
 }
 
 .series-detail-left {
@@ -2653,4 +2776,14 @@ select {
   .colab-composer-toggle {
     display: none;
   }
+}
+
+.reader-version-select {
+  padding: 0.28rem 0.5rem;
+  font-size: 0.8rem;
+  max-width: 7.5rem;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

@@ -8,12 +8,14 @@ import re
 import sqlite3
 import threading
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 from .colab_runner import (
     ColabActiveSession,
     ColabCancelledError,
     ColabComicRunner,
+    ColabRunResult,
     parse_gpu_candidates,
 )
 from .config import AppConfig
@@ -121,8 +123,26 @@ class ColabJobManager:
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
+        self._batch_lock = threading.Lock()
         self._cancel_events: dict[str, threading.Event] = {}
         self._thread: threading.Thread | None = None
+        self._transfers = ThreadPoolExecutor(max_workers=3, thread_name_prefix="pustaka-colab-transfer")
+        self._prefetched: dict[str, Future[None]] = {}
+        self._downloads: list[Future[None]] = []
+
+    def _wait_transfers(self) -> None:
+        for future in self._downloads:
+            try:
+                future.result()
+            except Exception:
+                _LOG.exception("Background Colab download failed")
+        self._downloads.clear()
+        for future in self._prefetched.values():
+            try:
+                future.result()
+            except Exception:
+                _LOG.exception("Background Colab upload failed")
+        self._prefetched.clear()
 
     def start(self) -> None:
         with self._lock:
@@ -165,7 +185,9 @@ class ColabJobManager:
         if self._thread is not None:
             self._thread.join(timeout=15.0)
             self._thread = None
+        self._wait_transfers()
         self._runner.stop_active_session()
+        self._transfers.shutdown(wait=True)
 
     def enqueue_job(
         self,
@@ -180,7 +202,7 @@ class ColabJobManager:
     ) -> ColabJobSummary:
         job_id = str(uuid.uuid4())
         now = utc_now_iso()
-        gpu_req = (gpu or self._config.colab.default_gpu or "L4").strip().upper()
+        gpu_req = (gpu or self._config.colab.default_gpu or "T4").strip().upper()
         eff_fallback = (
             self._config.colab.allow_t4_fallback
             if allow_t4_fallback is None
@@ -237,6 +259,11 @@ class ColabJobManager:
         assert row is not None
         self._queue.put(job_id)
         return _row_to_job_summary(row, queue_position=q_pos)
+
+    def enqueue_batch_jobs(self, jobs: list[dict[str, object]]) -> list[ColabJobSummary]:
+        """Publish a batch to the worker only after every job has entered the queue."""
+        with self._batch_lock:
+            return [self.enqueue_job(**job) for job in jobs]
 
     @staticmethod
     def _compute_queue_position(conn: sqlite3.Connection, job_id: str) -> int | None:
@@ -415,6 +442,17 @@ class ColabJobManager:
             updated = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
         return _row_to_job_summary(updated) if updated is not None else None
 
+    def cancel_all_jobs(self) -> int:
+        """Cancel every queued or active job using the normal per-job cancellation path."""
+        with self._db.connect() as conn:
+            ids = [str(row["id"]) for row in conn.execute(
+                "SELECT id FROM processing_jobs WHERE status IN "
+                "('queued','provisioning','uploading','running','downloading')"
+            ).fetchall()]
+        for job_id in ids:
+            self.cancel_job(job_id)
+        return len(ids)
+
     def get_usage(self, *, force_refresh: bool = False):
         return self._runner.get_usage(force_refresh=force_refresh)
 
@@ -463,6 +501,7 @@ class ColabJobManager:
                         job_id = self._queue.get(timeout=0.5)
                 except queue.Empty:
                     if active_session is not None and not self._has_queued_jobs():
+                        self._wait_transfers()
                         self._runner.close_session(active_session)
                         active_session = None
                     continue
@@ -474,12 +513,14 @@ class ColabJobManager:
                 except Exception as exc:  # pragma: no cover - defensive guard
                     _LOG.exception("Unhandled error in Colab worker for job %s: %s", job_id, exc)
                     if active_session is not None:
+                        self._wait_transfers()
                         self._runner.close_session(active_session)
                         active_session = None
                 finally:
                     self._queue.task_done()
         finally:
             if active_session is not None:
+                self._wait_transfers()
                 self._runner.close_session(active_session)
                 active_session = None
 
@@ -488,7 +529,7 @@ class ColabJobManager:
         job_id: str,
         session: ColabActiveSession | None = None,
     ) -> ColabActiveSession | None:
-        with self._db.connect() as conn:
+        with self._batch_lock, self._db.connect() as conn:
             row = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None or row["status"] != "queued":
             return session
@@ -498,6 +539,8 @@ class ColabJobManager:
             self._cancel_events[job_id] = cancel_event
 
         log_lines: list[str] = []
+        deferred_download = False
+        download_scheduled = False
 
         def _append_log(line: str) -> None:
             append_console_line(log_lines, line)
@@ -534,6 +577,7 @@ class ColabJobManager:
             allowed_gpus = parse_gpu_candidates(req_gpu, allow_t4_fallback=req_t4_fallback)
 
             if session is not None and (session.closed or session.gpu_used not in allowed_gpus):
+                self._wait_transfers()
                 self._runner.close_session(session, on_log=_append_log)
                 session = None
 
@@ -591,6 +635,37 @@ class ColabJobManager:
             if out_path.exists():
                 out_path = out_dir / f"{safe_stem} [Colorized - {mode_tag}]-{uuid.uuid4().hex[:6]}.cbz"
 
+            remote_key = job_id.replace("-", "")
+            staged = self._prefetched.pop(job_id, None)
+            if staged is not None:
+                staged.result()
+            deferred_download = self._has_queued_jobs(exclude_job_id=job_id)
+
+            def _prefetch_next() -> None:
+                if not deferred_download:
+                    return
+                with self._db.connect() as conn:
+                    next_row = conn.execute(
+                        "SELECT id, source_path, gpu_requested, allow_t4_fallback FROM processing_jobs "
+                        "WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
+                    ).fetchone()
+                if next_row is None:
+                    return
+                next_id = str(next_row["id"])
+                if next_id in self._prefetched or session.gpu_used not in parse_gpu_candidates(
+                    str(next_row["gpu_requested"]),
+                    allow_t4_fallback=bool(next_row["allow_t4_fallback"]),
+                ):
+                    return
+                self._prefetched[next_id] = self._transfers.submit(
+                    self._runner.upload_input,
+                    session,
+                    Path(str(next_row["source_path"])),
+                    remote_key=next_id.replace("-", ""),
+                    on_log=_append_log,
+                    cancel_event=self._stop_event,
+                )
+
             result = self._runner.run_in_session(
                 session,
                 input_path=source_path,
@@ -600,55 +675,49 @@ class ColabJobManager:
                 on_progress=_on_progress,
                 on_log=_append_log,
                 cancel_event=cancel_event,
+                remote_key=remote_key if deferred_download or staged is not None else None,
+                input_uploaded=staged is not None,
+                defer_download=deferred_download,
+                on_gpu_start=_prefetch_next,
             )
+
+            def _finish_download() -> None:
+                try:
+                    assert result.remote_output is not None
+                    self._runner.download_result(
+                        session, result.remote_output, out_path,
+                        on_status=_on_status, on_log=_append_log, cancel_event=cancel_event,
+                    )
+                    self._complete_job(job_id, result, out_path)
+                except ColabCancelledError:
+                    self._update_job(job_id, status="cancelled", stage_message="Cancelled by user",
+                                     finished_at=utc_now_iso(), seen_at=utc_now_iso())
+                except Exception as exc:
+                    _LOG.warning("Colab download for job %s failed: %s", job_id, exc)
+                    self._update_job(job_id, status="failed", stage_message="Colab download failed",
+                                     error_message=str(exc)[:600], finished_at=utc_now_iso(), seen_at=None)
+                finally:
+                    with self._lock:
+                        self._cancel_events.pop(job_id, None)
+
+            if deferred_download:
+                self._downloads.append(self._transfers.submit(_finish_download))
+                download_scheduled = True
+                return session
 
             if not out_path.is_file():
                 raise RuntimeError("Colab finished without producing an output archive")
 
-            self._update_job(
-                job_id,
-                status="downloading",
-                gpu_used=result.gpu_used,
-                progress_percent=97.0,
-                stage_message="Indexing colorized comic into library...",
-            )
-
-            output_book_id, _ = index_single_file(self._config, self._db, out_path, "uploaded")
-            with self._db.connect() as conn:
-                out_book = conn.execute(
-                    "SELECT title FROM books WHERE id = ?", (output_book_id,)
-                ).fetchone()
-            output_title = str(out_book["title"]) if out_book else out_path.stem
-
             # Close Colab VM immediately if no further jobs are waiting in the queue
             if not self._has_queued_jobs(exclude_job_id=job_id) or self._stop_event.is_set():
+                self._wait_transfers()
                 self._runner.close_session(session, on_log=_append_log)
                 session = None
-
-            done_msg = (
-                f"Colorized on {result.gpu_used} "
-                f"({max(0, result.total_pages - result.skipped_color_pages)} B&W colorized, "
-                f"{result.skipped_color_pages} color kept)"
-                if result.total_pages > 0
-                else f"Colorized on {result.gpu_used}"
-            )
-            self._update_job(
-                job_id,
-                status="completed",
-                gpu_used=result.gpu_used,
-                progress_percent=100.0,
-                total_pages=result.total_pages,
-                processed_pages=result.processed_pages,
-                skipped_color_pages=result.skipped_color_pages,
-                output_book_id=output_book_id,
-                output_title=output_title,
-                stage_message=done_msg,
-                finished_at=utc_now_iso(),
-                seen_at=None,
-            )
+            self._complete_job(job_id, result, out_path)
             return session
         except ColabCancelledError:
             if session is not None:
+                self._wait_transfers()
                 self._runner.close_session(session, on_log=_append_log)
                 session = None
             self._update_job(
@@ -662,6 +731,7 @@ class ColabJobManager:
         except Exception as exc:
             _LOG.warning("Colab job %s failed: %s", job_id, exc)
             if session is not None:
+                self._wait_transfers()
                 self._runner.close_session(session, on_log=_append_log)
                 session = None
             self._update_job(
@@ -674,5 +744,30 @@ class ColabJobManager:
             )
             return None
         finally:
-            with self._lock:
-                self._cancel_events.pop(job_id, None)
+            if not download_scheduled:
+                with self._lock:
+                    self._cancel_events.pop(job_id, None)
+
+    def _complete_job(self, job_id: str, result: ColabRunResult, out_path: Path) -> None:
+        """Index one downloaded edition and publish its terminal job state."""
+        if not out_path.is_file():
+            raise RuntimeError("Colab finished without producing an output archive")
+        self._update_job(job_id, status="downloading", gpu_used=result.gpu_used,
+                         progress_percent=97.0, stage_message="Indexing colorized comic into library...")
+        output_book_id, _ = index_single_file(self._config, self._db, out_path, "uploaded")
+        with self._db.connect() as conn:
+            out_book = conn.execute("SELECT title FROM books WHERE id = ?", (output_book_id,)).fetchone()
+        output_title = str(out_book["title"]) if out_book else out_path.stem
+        done_msg = (
+            f"Colorized on {result.gpu_used} "
+            f"({max(0, result.total_pages - result.skipped_color_pages)} B&W colorized, "
+            f"{result.skipped_color_pages} color kept)"
+            if result.total_pages > 0 else f"Colorized on {result.gpu_used}"
+        )
+        self._update_job(
+            job_id, status="completed", gpu_used=result.gpu_used, progress_percent=100.0,
+            total_pages=result.total_pages, processed_pages=result.processed_pages,
+            skipped_color_pages=result.skipped_color_pages, output_book_id=output_book_id,
+            output_title=output_title, stage_message=done_msg,
+            finished_at=utc_now_iso(), seen_at=None,
+        )
