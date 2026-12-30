@@ -28,7 +28,7 @@
 
 ### Phase 1: Library Ingestion, Metadata & Organization
 - **Scope:**
-  - Recursive scanner + `watchdog` watcher for configured `library_dirs` and managed `upload_dir` (dual-source ingestion).
+  - Recursive scanner + debounced `watchdog` live watcher (with configurable `ignore_dirs`) for read-only `library_dirs` and managed `upload_dir` (dual-source ingestion), plus named watch sources with virtual folder browsing (see [docs/notes-and-watch-folders.md](notes-and-watch-folders.md)).
   - Metadata & cover extractors for `EPUB`, `MOBI`/`AZW3`, `FB2`, `PDF`, `MD`/`TXT`, and `CBR`/`CBZ`/`CB7` (including `ComicInfo.xml` and sidecar `metadata.opf` fallback).
   - Library UI: responsive grid/list views, cover cards, search, filters (format, reading status, shelf, tag, series), book detail drawer, and drag-and-drop upload.
   - Shelves/Collections, Tags, Series grouping, and Reading Status (`Unread` / `Reading` / `Finished`).

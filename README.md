@@ -54,7 +54,9 @@ npm --prefix frontend run dev
 | [docs/architecture.md](docs/architecture.md) | Living design & architecture blueprint (system topology, contracts, schema, offline sync, ADR index) |
 | [docs/roadmap.md](docs/roadmap.md) | Phased delivery roadmap (`Phase 0` – `Phase 5`) with scope and measurable exit checks |
 | [docs/features.md](docs/features.md) | Master committed feature catalog and delivery status tracker |
+| [docs/notes-and-watch-folders.md](docs/notes-and-watch-folders.md) | Read-only watch folder design & portable Markdown / Obsidian note conventions |
 | [docs/ideas.md](docs/ideas.md) | Uncommitted ideas parking lot (OPDS, TTS, dictionary, FTS5, Docker, multi-user) |
 | [docs/adr/001-hybrid-format-pipeline.md](docs/adr/001-hybrid-format-pipeline.md) | ADR-001: Native hybrid format rendering & server-streamed comics |
 | [docs/adr/002-offline-storage-and-sync.md](docs/adr/002-offline-storage-and-sync.md) | ADR-002: Explicit offline downloads (`OPFS`/`IndexedDB`) and progress sync queue |
+| [docs/adr/003-colab-transfer-pipeline.md](docs/adr/003-colab-transfer-pipeline.md) | ADR-003: Pipelined Colab transfers in one shared GPU session |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Known issues, root causes, fixes, and verification steps |

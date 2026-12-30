@@ -17,7 +17,7 @@
 | Foundation | Low | P0 | Done | Persisted UI App Settings (`/api/settings` + Settings screen) | Phase 0 complete; reader themes, typography & library view synced across clients |
 | Foundation | Medium | P0 | Done | Optional single-user password auth & session cookie | Phase 0 complete; toggleable via `config.yaml` (`PBKDF2-HMAC-SHA256` + signed HttpOnly cookie) |
 | Foundation | Medium | P0 | Done | Installable React + TS + Vite PWA shell (`vite-plugin-pwa`) | Phase 0 complete; Workbox precaching + FastAPI static serving |
-| Ingestion | Medium | P0 | In progress | Dual-source library scanner (`watchdog` folder watch + PWA upload) | `.md`/`.txt` folder scan + PWA drag-and-drop upload shipped; `watchdog` live watch & ebook/comic formats in Phase 1 |
+| Ingestion | Medium | P0 | In progress | Dual-source library scanner (`watchdog` folder watch + PWA upload) | Multi-format recursive folder scan (`library_dirs`, read-only) + PWA drag-and-drop upload shipped; debounced `watchdog` live watch, `ignore_dirs`, and named read-only watch sources with virtual folder browsing in Phase 1 (see [docs/notes-and-watch-folders.md](notes-and-watch-folders.md)) |
 | Ingestion | High | P0 | Done | Multi-format metadata & cover extraction | EPUB, MOBI/AZW3, FB2, PDF (`PyMuPDF`), CBR/CBZ/CB7 (`ComicInfo.xml`), and MD/Mermaid/TXT metadata + cached WebP covers shipped |
 | Library | Medium | P0 | In progress | Library browsing, search, filters & Continue Reading | Cover cards, search, format/status filters, grid/list view & progress bars shipped; Continue Reading shelf next |
 | Library | Medium | P1 | Planned | Shelves/Collections, Tags, Series grouping & Reading Status | Phase 1; Reading Status & series metadata shipped; Shelves, Tags & Series grouping UI next |
